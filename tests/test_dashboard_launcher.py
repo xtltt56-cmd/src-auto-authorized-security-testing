@@ -48,7 +48,7 @@ class DashboardLauncherTests(unittest.TestCase):
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=1;capabilities=@('business-preparation-v1')})),
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=2;capabilities=@()})),
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=2;capabilities=@('business-preparation-v1')})),
-          (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=3;capabilities=@('business-preparation-v1','business-execution-v1')})),
+          (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=3;capabilities=@('business-preparation-v1','business-execution-v1','report-archive-v1')})),
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=2;capabilities='business-preparation-v1'}))
         ); ConvertTo-Json -InputObject $results -Compress
         """ % str(path).replace("'", "''")

@@ -1,7 +1,7 @@
 import { fixtureSnapshot } from './fixtures'
 import type { SourceAuditDraft, SourceAuditApproval } from './types'
 import type { AgentSnapshot, AgentStart, LocalApplicationDraft, LocalApplicationApproval, LocalTarget, LocalTargetDraft } from './types'
-import type { AIConnectionResult, AIProviderSettings, ArtifactSummary, DashboardSnapshot, ReportFile, TaskEvent, TaskState, TaskSummary, TargetDraft, TargetDraftResult, ReviewEntry } from './types'
+import type { AIConnectionResult, AIProviderSettings, ArtifactSummary, DashboardSnapshot, ReportFile, ReportIndex, TaskEvent, TaskState, TaskSummary, TargetDraft, TargetDraftResult, ReviewEntry } from './types'
 import { validateTargetDraft } from './validation'
 import type { BusinessPreparationSnapshot, BusinessPreparationDraft, BusinessPreparationRow, BusinessPreparationPreview, BusinessSessionInput, BusinessExecutionDraft, BusinessExecutionApproval } from './types'
 
@@ -46,8 +46,11 @@ export interface TaskRepository {
   listDrafts(): Promise<TargetDraftResult[]>
   saveDraft(draft: TargetDraft): Promise<TargetDraftResult>
   reviewTargets(): Promise<ReviewEntry[]>
-  getArtifacts(): Promise<Pick<DashboardSnapshot, 'findings' | 'reports'> & { warnings?: string[] }>
+  getArtifacts(includeReports?: boolean): Promise<Pick<DashboardSnapshot, 'findings' | 'reports'> & { warnings?: string[] }>
   getArtifactSummary(): Promise<ArtifactSummary>
+  getReportIndex(page: number): Promise<ReportIndex>
+  previewReport(reportId: string): Promise<ReportFile>
+  getImageDependencies?(): Promise<{ state: string; missing: string[] }>
   downloadReport(reportId: string): Promise<ReportFile>
   getDashboardSnapshot(): Promise<DashboardSnapshot>
   getTask(taskId: string): Promise<TaskSummary>
@@ -107,6 +110,15 @@ export const createFixtureRepository = (initialSnapshot: DashboardSnapshot = fix
     async reviewTargets() { return [] },
     async getArtifacts() { return { findings: clone(state.findings), reports: clone(state.reports) } },
     async getArtifactSummary() { return { candidateCount: state.findings.length, reportCount: state.reports.length } },
+    async getReportIndex(page) {
+      const items = state.reports.slice((page - 1) * 30, page * 30).map(({ id, name, relativePath, sizeBytes }) => ({ id, name, relativePath, sizeBytes }))
+      return { items, page, pageSize: 30, total: state.reports.length }
+    },
+    async previewReport(reportId) {
+      const report = state.reports.find(item => item.id === reportId)
+      if (!report) throw new Error('report_missing')
+      return clone(report)
+    },
     async downloadReport(reportId) {
       const report = state.reports.find(item => item.id === reportId)
       if (!report) throw new Error('REPORT_NOT_FOUND')
@@ -321,8 +333,11 @@ export const createLoopbackRepository = (baseUrl = '/api', fetchImpl: FetchLike 
     async listDrafts() { return (await request<{ drafts: TargetDraftResult[] }>('/drafts')).drafts },
     saveDraft: (draft) => request<TargetDraftResult>('/drafts', { method: 'POST', body: JSON.stringify(draft) }),
     async reviewTargets() { return (await request<{ entries: ReviewEntry[] }>('/review')).entries },
-    getArtifacts: () => request('/artifacts'),
+    getArtifacts: (includeReports = true) => request(includeReports ? '/artifacts' : '/artifacts?reports=0'),
     getArtifactSummary: () => request('/artifacts/summary'),
+    getReportIndex: (page) => request('/reports?page=' + String(page)),
+    previewReport: (reportId) => request('/reports/' + encodeURIComponent(reportId) + '?view=preview'),
+    getImageDependencies: () => request('/dependencies/docker/images'),
     downloadReport: (reportId) => request(`/reports/${encodeURIComponent(reportId)}`),
     async getDashboardSnapshot() {
       return request<DashboardSnapshot>('/dashboard')

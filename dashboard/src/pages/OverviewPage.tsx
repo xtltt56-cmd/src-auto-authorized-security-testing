@@ -21,7 +21,8 @@ export function OverviewPage({ snapshot, onNavigate, onOpenTask, artifactSummary
   const metrics = [
     { label: '当前任务', value: snapshot.tasks.filter((task) => task.state === 'running' || task.state === 'paused').length },
     { label: '入口总数', value: activeTask?.counters.endpoints ?? 0 },
-    { label: '历史候选记录', value: artifactSummary?.candidateCount ?? totalCandidates },
+    { label: '历史候选记录', value: artifactSummary ? artifactSummary.candidateCount ?? '暂不可用' : totalCandidates },
+    { label: '报告归档总数', value: artifactSummary ? artifactSummary.reportCount ?? '暂不可用' : snapshot.reports.length },
     { label: '策略阻止', value: totalBlocked },
   ]
 

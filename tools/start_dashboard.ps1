@@ -120,7 +120,9 @@ function Test-DashboardApiReady {
 
 function Test-DashboardApiCompatible([object]$Health) {
     if(-not $Health -or -not $Health.PSObject.Properties['serviceApiVersion'] -or -not $Health.PSObject.Properties['capabilities']){ return $false }
-    return $Health.serviceApiVersion -eq 3 -and $Health.capabilities -is [array] -and $Health.capabilities -contains 'business-preparation-v1' -and $Health.capabilities -contains 'business-execution-v1'
+    return $Health.serviceApiVersion -eq 3 -and $Health.capabilities -is [array] -and
+        $Health.capabilities -contains 'business-preparation-v1' -and $Health.capabilities -contains 'business-execution-v1' -and
+        $Health.capabilities -contains 'report-archive-v1'
 }
 
 function Test-DashboardHasActiveWork([object]$Health) {

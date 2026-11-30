@@ -144,3 +144,18 @@ class WorkspaceTests(unittest.TestCase):
         result = self.workspace.artifacts()
         self.assertEqual(result['reports'], [])
         self.assertTrue(result['warnings'])
+
+    def test_report_archive_counts_and_reads_past_first_page(self):
+        import os
+        reports = self.root / 'reports'
+        reports.mkdir()
+        for index in range(31):
+            path = reports / ('报告 %02d.md' % index)
+            path.write_text('历史正文 ' + str(index), encoding='utf-8')
+            os.utime(path, (1700000000 + index,) * 2)
+        first = self.workspace.report_index(1)
+        second = self.workspace.report_index(2)
+        self.assertEqual((first['total'], len(first['items']), len(second['items'])), (31, 30, 1))
+        self.assertNotIn('content', second['items'][0])
+        self.assertEqual(self.workspace.artifact_summary()['reportCount'], 31)
+        self.assertEqual(self.workspace.read_report(second['items'][0]['id'], preview=True)['content'], '历史正文 0')

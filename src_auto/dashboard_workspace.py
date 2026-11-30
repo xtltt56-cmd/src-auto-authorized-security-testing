@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from .target_review import review_target_selection
 _REPORT_SUFFIXES = frozenset(('.md', '.txt', '.json', '.html', '.log', '.xml'))
 _REPORT_PREVIEW_CHARS = 65536
 _REPORT_EXPORT_BYTES = 4 * 1024 * 1024
+_REPORT_PAGE_SIZE = 30
 _QUEUE_STATES = frozenset(('candidate', 'triaged', 'confirmed', 'submission_ready', 'submitted', 'rejected'))
 
 
@@ -110,102 +112,139 @@ class DashboardWorkspace:
             results.append(result)
         return results
 
+    @staticmethod
+    def _check_report_node(path):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 1024:
+            raise ValueError('report_path_not_allowed')
+        return info
+
+    def _report_path(self, relative):
+        if not isinstance(relative, str) or not relative.startswith('reports/'):
+            raise ValueError('report_path_not_allowed')
+        parts = relative.split('/')
+        if len(parts) < 2 or any(part in ('', '.', '..') or any(c in part for c in ('\\', ':', '\0')) for part in parts):
+            raise ValueError('report_path_not_allowed')
+        path = self.root.joinpath(*parts)
+        if path.suffix.lower() not in _REPORT_SUFFIXES:
+            raise ValueError('report_path_not_allowed')
+        for node in (path, *path.parents):
+            if node == self.root:
+                break
+            info = self._check_report_node(node)
+            if not (stat.S_ISREG(info.st_mode) if node == path else stat.S_ISDIR(info.st_mode)):
+                raise ValueError('report_path_not_allowed')
+        return path
+
     def _report_files(self):
-        report_path = self.root / 'reports'
-        if report_path.is_symlink():
-            raise ValueError('report_root_symlink_not_allowed')
-        report_root = self._inside(report_path)
+        report_root = self.root / 'reports'
         files, warnings = [], []
-        if not report_root.exists():
+        try:
+            if not stat.S_ISDIR(self._check_report_node(report_root).st_mode):
+                raise ValueError('report_path_not_allowed')
+        except FileNotFoundError:
             return report_root, files, warnings
-        for directory, names, filenames in os.walk(report_root, topdown=True, followlinks=False):
+        def unreadable(_error=None):
+            if not warnings:
+                warnings.append('部分报告无法读取或路径不在允许范围')
+        for directory, names, filenames in os.walk(report_root, topdown=True, followlinks=False, onerror=unreadable):
             current = Path(directory)
             safe_names = []
             for name in names:
                 path = current / name
                 try:
-                    if path.is_symlink() or path.resolve().parent != current.resolve():
-                        if not warnings:
-                            warnings.append('部分报告无法读取或路径不在允许范围')
+                    if not stat.S_ISDIR(self._check_report_node(path).st_mode):
+                        unreadable()
                         continue
                     safe_names.append(name)
-                except OSError:
-                    if not warnings:
-                        warnings.append('部分报告无法读取或路径不在允许范围')
+                except (OSError, ValueError):
+                    unreadable()
             names[:] = safe_names
             for filename in filenames:
                 path = current / filename
                 if path.suffix.lower() not in _REPORT_SUFFIXES:
                     continue
                 try:
-                    if path.is_symlink():
-                        raise ValueError('report_symlink_not_allowed')
-                    self._inside(path, report_root)
+                    self._report_path(path.relative_to(self.root).as_posix())
                     files.append((path.stat().st_mtime, path))
                 except (OSError, ValueError):
-                    if not warnings:
-                        warnings.append('部分报告无法读取或路径不在允许范围')
-        files.sort(key=lambda item: item[0], reverse=True)
+                    unreadable()
+        files.sort(key=lambda item: (-item[0], item[1].relative_to(self.root).as_posix()))
         return report_root, files, warnings
+
+    def report_index(self, page):
+        if type(page) is not int or not 1 <= page <= 100000:
+            raise ValueError('report_page_invalid')
+        _, files, warnings = self._report_files()
+        start = (page - 1) * _REPORT_PAGE_SIZE
+        items = []
+        for modified, path in files[start:start + _REPORT_PAGE_SIZE]:
+            relative = path.relative_to(self.root).as_posix()
+            try:
+                info = self._check_report_node(self._report_path(relative))
+            except (OSError, ValueError):
+                if not warnings:
+                    warnings.append('部分报告无法读取或路径不在允许范围')
+                continue
+            items.append(dict(id=relative, name=safe_text(path.name, 200), relativePath=relative,
+                              sizeBytes=info.st_size, modifiedAt=modified))
+        return dict(items=items, page=page, pageSize=_REPORT_PAGE_SIZE, total=len(files), warnings=warnings)
 
     def artifact_summary(self):
         try:
-            _, files, _ = self._report_files()
-            report_count = min(len(files), 30)
+            _, files, warnings = self._report_files()
+            report_count = None if warnings else len(files)
         except (OSError, ValueError):
-            report_count = 0
+            report_count = None
         candidate_count = 0
         db = self._inside(self.root / 'data' / 'src_auto.sqlite3')
         if db.exists():
             connection = None
             try:
                 connection = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=2)
-                candidate_count = min(int(connection.execute('SELECT COUNT(*) FROM findings').fetchone()[0]), 100)
+                candidate_count = int(connection.execute('SELECT COUNT(*) FROM findings').fetchone()[0])
             except sqlite3.Error:
-                candidate_count = 0
+                candidate_count = None
             finally:
                 if connection is not None:
                     connection.close()
         return dict(candidateCount=candidate_count, reportCount=report_count)
 
-    def read_report(self, relative):
-        if not isinstance(relative, str) or not relative.startswith('reports/'):
-            raise ValueError('report_path_not_allowed')
-        report_root = self._inside(self.root / 'reports')
-        if report_root.is_symlink():
-            raise ValueError('report_root_symlink_not_allowed')
-        path = self._inside(self.root / Path(relative), report_root)
-        if path.is_symlink() or not path.is_file() or path.suffix.lower() not in _REPORT_SUFFIXES:
-            raise ValueError('report_path_not_allowed')
-        size = path.stat().st_size
-        if size > _REPORT_EXPORT_BYTES:
+    def read_report(self, relative, preview=False):
+        path = self._report_path(relative)
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(str(path), flags), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            current = self._check_report_node(self._report_path(relative))
+            if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, current):
+                raise ValueError('report_path_not_allowed')
+            size = info.st_size
+            limit = _REPORT_PREVIEW_CHARS * 4 + 4 if preview else _REPORT_EXPORT_BYTES
+            if not preview and size > limit:
+                raise ValueError('report_too_large')
+            raw = stream.read(limit + 1)
+        if not preview and len(raw) > limit:
             raise ValueError('report_too_large')
-        content = path.read_text(encoding='utf-8-sig', errors='replace')
+        content = raw.decode('utf-8-sig', errors='replace')
+        truncated = preview and (len(raw) > limit or len(content) > _REPORT_PREVIEW_CHARS)
+        content = safe_text(content, len(content) + 1)
+        if truncated:
+            content = content[:_REPORT_PREVIEW_CHARS] + '\n[预览已截断，可下载完整脱敏报告]'
         return dict(id=relative, name=safe_text(path.name, 200), relativePath=relative,
-                    sizeBytes=size, content=safe_text(content, len(content) + 1), redacted=True,
-                    truncated=False)
+                    sizeBytes=size, content=content, redacted=True, truncated=truncated)
 
-    def artifacts(self):
+    def artifacts(self, include_reports=True):
         reports, findings, warnings = [], [], []
         try:
-            report_root, files, report_warnings = self._report_files()
+            report_root, files, report_warnings = self._report_files() if include_reports else (None, [], [])
             warnings.extend(report_warnings)
         except ValueError:
             return dict(reports=[], findings=[], warnings=['报告目录是符号链接，已拒绝读取'])
-        if report_root.exists():
+        if files:
             for _, path in files[:30]:
                 try:
-                    if path.is_symlink():
-                        raise ValueError('report_symlink_not_allowed')
-                    path = self._inside(path, report_root)
-                    size = path.stat().st_size
-                    with path.open('r', encoding='utf-8-sig', errors='replace') as stream:
-                        content = stream.read(_REPORT_PREVIEW_CHARS)
-                        truncated = bool(stream.read(1))
-                    if truncated: content += '\n[预览已截断，可下载完整脱敏报告]'
                     relative = path.relative_to(self.root).as_posix()
-                    reports.append(dict(id=relative, name=safe_text(path.name, 200), relativePath=relative,
-                                        sizeBytes=size, content=safe_text(content), redacted=True, truncated=truncated))
+                    reports.append(self.read_report(relative, preview=True))
                 except (OSError, ValueError): warnings.append('部分报告无法读取或路径不在允许范围')
         db = self._inside(self.root / 'data' / 'src_auto.sqlite3')
         if db.exists():

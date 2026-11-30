@@ -3,12 +3,13 @@
 import json
 import os
 import re
+import socket
 import threading
 from pathlib import Path
 from typing import Any, Dict, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .provider_credentials import (
     OFFICIAL_ENDPOINTS,
@@ -23,6 +24,13 @@ OFFICIAL_MODELS = {
     'openrouter': 'openrouter/free',
 }
 _MODEL_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{1,159}$')
+PROVIDER_TEST_TIMEOUT = 15
+_MAX_TEST_RESPONSE = 256 * 1024
+
+
+class _NoProviderRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class ProviderSettingsStore:
@@ -30,8 +38,9 @@ class ProviderSettingsStore:
         self.root = Path(project_root).resolve()
         self.path = (self.root / 'config' / 'models.yaml').resolve()
         self.path.relative_to(self.root)
-        self.opener = opener or urlopen
+        self.opener = opener or build_opener(_NoProviderRedirect()).open
         self._write_lock = threading.Lock()
+        self._probe_lock = threading.Lock()
 
     def _document(self) -> Dict[str, Any]:
         value = json.loads(self.path.read_text(encoding='utf-8-sig'))
@@ -101,15 +110,51 @@ class ProviderSettingsStore:
             'Accept': 'application/json', 'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + key,
         }, method='POST')
+        if not self._probe_lock.acquire(blocking=False):
+            return {'ok': False, 'code': 'provider_test_busy'}
+        result = {'ok': False, 'code': 'request_failed'}
+        finished = threading.Event()
+
+        def probe():
+            try:
+                result.update(self._probe(request))
+            finally:
+                self._probe_lock.release()
+                finished.set()
+
         try:
-            with self.opener(request, timeout=90) as response:
-                value = json.loads(response.read().decode('utf-8'))
+            threading.Thread(target=probe, daemon=True, name='provider-connection-test').start()
+        except RuntimeError:
+            self._probe_lock.release()
+            return result
+        if not finished.wait(PROVIDER_TEST_TIMEOUT):
+            return {'ok': False, 'code': 'provider_timeout'}
+        return result
+
+    def _probe(self, request):
+        try:
+            with self.opener(request, timeout=PROVIDER_TEST_TIMEOUT) as response:
+                raw = response.read(_MAX_TEST_RESPONSE + 1)
+            if len(raw) > _MAX_TEST_RESPONSE:
+                return {'ok': False, 'code': 'provider_response_too_large'}
+            value = json.loads(raw.decode('utf-8'))
             choices = value.get('choices') if isinstance(value, dict) else None
-            content = choices[0].get('message', {}).get('content') if isinstance(choices, list) and choices else None
+            choice = choices[0] if isinstance(choices, list) and choices else None
+            message = choice.get('message') if isinstance(choice, dict) else None
+            content = message.get('content') if isinstance(message, dict) else None
             if not str(content or '').strip():
                 return {'ok': False, 'code': 'empty_or_truncated_response'}
             return {'ok': True, 'code': 'reachable_model_available'}
         except HTTPError as exc:
+            exc.close()
+            if 300 <= exc.code < 400:
+                return {'ok': False, 'code': 'provider_redirect_blocked'}
             return {'ok': False, 'code': 'http_{}'.format(int(exc.code))}
-        except (OSError, URLError, ValueError, UnicodeError):
+        except (TimeoutError, socket.timeout):
+            return {'ok': False, 'code': 'provider_timeout'}
+        except URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                return {'ok': False, 'code': 'provider_timeout'}
+            return {'ok': False, 'code': 'request_failed'}
+        except (OSError, ValueError, UnicodeError):
             return {'ok': False, 'code': 'request_failed'}

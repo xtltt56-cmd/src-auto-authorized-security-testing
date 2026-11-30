@@ -196,6 +196,8 @@ describe('dashboard pages', () => {
       content: 'preview only', redacted: true as const, truncated: true,
     }
     repository.getArtifacts = vi.fn().mockResolvedValue({ findings: [], reports: [report] })
+    repository.getReportIndex = vi.fn().mockResolvedValue({ items: [report], page: 1, pageSize: 30, total: 1 })
+    repository.previewReport = vi.fn().mockResolvedValue(report)
     repository.downloadReport = vi.fn().mockResolvedValue({ ...report, content: 'complete redacted content', truncated: false })
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:report') })
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
@@ -204,7 +206,7 @@ describe('dashboard pages', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '候选与报告' }))
     await userEvent.click(await screen.findByRole('button', { name: '查看 long.md' }))
-    await userEvent.click(screen.getByRole('button', { name: '下载完整脱敏报告' }))
+    await userEvent.click(await screen.findByRole('button', { name: '下载完整脱敏报告' }))
 
     expect(repository.downloadReport).toHaveBeenCalledWith('reports/long.md')
     expect(click).toHaveBeenCalled()

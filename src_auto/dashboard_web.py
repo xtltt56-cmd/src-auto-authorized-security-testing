@@ -22,6 +22,8 @@ from .dashboard_identity import project_identity
 
 _MAX_PROXY_REQUEST_BYTES = 32768
 _MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024
+_PROVIDER_TEST_PATHS = frozenset('/api/settings/providers/{}/test'.format(item)
+                                 for item in ('deepseek', 'zhipu', 'openrouter'))
 _PROXY_REQUEST_HEADERS = ("Content-Type", "X-SRC-Auto-Token", "Origin")
 _PROXY_RESPONSE_HEADERS = (
     "Content-Type",
@@ -70,10 +72,11 @@ class DashboardStaticRequestHandler(BaseHTTPRequestHandler):
             "base-uri 'none'; frame-ancestors 'none'",
         )
 
-    def _write_error(self, status: int, message: str) -> None:
-        body = message.encode("utf-8")
+    def _write_error(self, status: int, message: str, code=None) -> None:
+        body = (json.dumps({'ok': False, 'error': code, 'message': message}, ensure_ascii=False)
+                if code else message).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", ("application/json" if code else "text/plain") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self._write_security_headers()
@@ -102,7 +105,8 @@ class DashboardStaticRequestHandler(BaseHTTPRequestHandler):
             value = self.headers.get(name)
             if value:
                 headers[name] = value
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.api_port, timeout=10)
+        provider_test = self.command == 'POST' and self.path in _PROVIDER_TEST_PATHS
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.api_port, timeout=20 if provider_test else 10)
         try:
             connection.request(self.command, self.path, body=body, headers=headers)
             response = connection.getresponse()
@@ -111,7 +115,16 @@ class DashboardStaticRequestHandler(BaseHTTPRequestHandler):
                 payload = None
             else:
                 payload = response.read(_MAX_PROXY_RESPONSE_BYTES + 1)
+        except TimeoutError:
+            if provider_test:
+                self._write_error(504, '连接测试超时', 'provider_timeout')
+            else:
+                self._write_error(502, "本地控制接口暂不可用")
+            return
         except (OSError, http.client.HTTPException, ValueError):
+            if provider_test:
+                self._write_error(502, '本地控制接口暂不可用', 'provider_test_unavailable')
+                return
             self._write_error(502, "本地控制接口暂不可用")
             return
         finally:

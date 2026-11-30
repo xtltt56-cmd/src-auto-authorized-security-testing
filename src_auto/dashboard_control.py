@@ -54,6 +54,35 @@ def docker_dependency_status() -> Tuple[bool, str]:
 class DashboardControlService:
     """Map ``LocalLabManager`` state and operations to the Dashboard schema."""
 
+    def image_dependencies(self):
+        """Inspect only the configured local images; keep this out of polling."""
+        ready, message = self._dependency_check()
+        if not ready:
+            return {'state': 'engine_unavailable', 'message': message, 'missing': []}
+        expected = {self.manager.spec(lab_id).pinned_image: lab_id for lab_id in self.lab_ids}
+        try:
+            result = subprocess.run(['docker', 'image', 'ls', '--digests', '--format',
+                                     '{{.Repository}}@{{.Digest}}'],
+                                    capture_output=True, encoding='utf-8', errors='replace',
+                                    timeout=3, check=False)
+            if result.returncode or '\ufffd' in result.stdout:
+                raise ValueError('image_list_unavailable')
+            # Docker may display Docker Hub names without a registry prefix.
+            def normalized(name):
+                repository, digest = name.split('@', 1)
+                if repository.startswith('docker.io/'):
+                    repository = repository[10:]
+                if repository.startswith('library/'):
+                    repository = repository[8:]
+                if repository.rfind(':') > repository.rfind('/'):
+                    repository = repository[:repository.rfind(':')]
+                return repository + '@' + digest
+            installed = {normalized(name) for name in result.stdout.splitlines() if '@sha256:' in name}
+            missing = [lab_id for ref, lab_id in expected.items() if normalized(ref) not in installed]
+            return {'state': 'images_missing' if missing else 'ready', 'missing': missing}
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return {'state': 'unknown', 'missing': []}
+
     def __init__(
         self,
         manager: Any,
@@ -624,6 +653,8 @@ def _map_state(status: str, operation: Mapping[str, Any], docker_ready: bool) ->
         return {"task": "completed", "health": "healthy", "stage": "靶场已就绪", "progress": 100}
     if status == "STARTING":
         return {"task": "running", "health": "starting", "stage": "健康检查", "progress": 70}
+    if status == "NOT_FOUND":
+        return {"task": "idle", "health": "stopped", "stage": "容器尚未创建", "progress": 0}
     if status in ("UNHEALTHY", "BLOCKED_NO_HEALTH", "BLOCKED_HEALTH_TIMEOUT", "NOT_READY"):
         return {"task": "blocked", "health": "blocked", "stage": "健康检查未通过", "progress": 0}
     return {"task": "idle", "health": "stopped", "stage": "未启动", "progress": 0}

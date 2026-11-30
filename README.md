@@ -1,5 +1,7 @@
 # SRC-Auto
 
+> **v0.18.1 本地候选：** 增加报告分页和按任务报告 ID 读取，统一 AI 连接测试反馈、Docker 依赖诊断与人工发行流程。公开稳定版以 GitHub Releases 为准。
+
 > **2026-11-20 · v0.18.0 更新与验收：** 正式版以不可变标签 `v0.18.0` 发布，Nuclei 增加按真实模板请求预算分批、分批入库和超时拆分，重型单模板仍可能部分完成。发布提交 `9473d10e05b13490cb63e42c11e9792127a78c0e` 的五靶场 DeepSeek Agent 固定配方验收为 **5/5**：83 次回环请求、5 次模型调用；12 条候选均未确认、均不可提交。独立只读复测中五靶场均 `READY`，但扫描候选判研指标仅是本地控制项/发现面基准，赏金就绪数为 0，官方 Juice Shop Ground Truth 未完整测试。发行资产与范围限制见 [当前发布清单](RELEASE_MANIFEST.md) 和 [GitHub Release](https://github.com/xtltt56-cmd/src-auto-authorized-security-testing/releases/tag/v0.18.0)；本机逐轮证据保留在被忽略的 `validation/` 目录，不进入公开包。
 
 > **2026-10-14 · v0.14.2 修复范围：** 模型失败现有脱敏分类、中文恢复提示与系统设置入口；人工续接成功后清除当前失败提示但保留历史，模型报错与人工停止同时发生时优先显示已停止。云端响应读取限制为 256 KiB。五靶场复用一次批量 Docker 元数据查询，连接故障或坏数据不再误报容器丢失；批量查询只读取固定名称和状态，不读取环境变量及健康日志。详见 [修复与验收说明](docs/V0_14_2_RUNTIME_DIAGNOSTICS.md)。云端仍不自动重试，旧版本记录不覆盖本轮状态；正式下载以 GitHub Releases 为准。
@@ -32,7 +34,7 @@ Windows 用户不需要安装 Git，也不需要切换开发分支。请从固�
 
 云端模型更名或密钥设置问题：见 [密钥与模型设置说明](docs/OPENROUTER_SETTINGS.md)。新版 Dashboard 的「系统设置」已内置 DeepSeek、智谱和 OpenRouter 设置，不再跳转独立密钥窗口。
 
-> **当前版本读取规则：** 当前源码版本为 `v0.18.0`；正式版本、对应提交与下载校验和以 [GitHub Releases](https://github.com/xtltt56-cmd/src-auto-authorized-security-testing/releases/latest) 为准。旧版说明仅供追溯，不覆盖 [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md) 的当前范围。Dashboard 启动选择“否”后，服务端硬门会拒绝远程连接测试和云端 Agent；重复启动不会复用与本次选择不一致的授权。
+> **当前版本读取规则：** 当前源码版本为 `v0.18.1`；正式版本、对应提交与下载校验和以 [GitHub Releases](https://github.com/xtltt56-cmd/src-auto-authorized-security-testing/releases/latest) 为准。旧版说明仅供追溯，不覆盖 [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md) 的当前范围。Dashboard 启动选择“否”后，服务端硬门会拒绝远程连接测试和云端 Agent；重复启动不会复用与本次选择不一致的授权。
 
 ## 三期严格计划状态（2026-08-26，历史实施记录）
 

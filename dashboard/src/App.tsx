@@ -45,7 +45,7 @@ export function App({ repository = defaultRepository }: AppProps) {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [savedTargetResult, setSavedTargetResult] = useState<TargetDraftResult | null>(null)
   const [connectionMessage, setConnectionMessage] = useState('')
-  const [artifactSummary, setArtifactSummary] = useState<ArtifactSummary>({ candidateCount: 0, reportCount: 0 })
+  const [artifactSummary, setArtifactSummary] = useState<ArtifactSummary>({ candidateCount: null, reportCount: null })
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
   const [initialLoading, setInitialLoading] = useState(true)
 
@@ -76,11 +76,14 @@ export function App({ repository = defaultRepository }: AppProps) {
   }, [refresh])
   useEffect(() => {
     let active = true
-    void repository.getArtifactSummary()
+    const update = () => void repository.getArtifactSummary()
       .then(summary => { if (active) setArtifactSummary(summary) })
-      .catch(() => { if (active) setArtifactSummary({ candidateCount: 0, reportCount: 0 }) })
-    return () => { active = false }
-  }, [repository])
+      .catch(() => { if (active) setArtifactSummary({ candidateCount: null, reportCount: null }) })
+    if (activeKey !== 'overview') return
+    update()
+    const timer = window.setInterval(update, 15000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [repository, activeKey])
 
   const selectedTask = useMemo(() => snapshot.tasks.find((task) => task.id === selectedTaskId) ?? null, [selectedTaskId, snapshot.tasks])
   const selectedLab = useMemo(() => snapshot.labs.find((lab) => lab.taskId === selectedTaskId) ?? null, [selectedTaskId, snapshot.labs])
@@ -115,9 +118,9 @@ export function App({ repository = defaultRepository }: AppProps) {
   } else if (activeKey === 'overview') {
     content = <OverviewPage snapshot={snapshot} artifactSummary={artifactSummary} onNavigate={navigate} onOpenTask={openTask} />
   } else if (activeKey === 'labs') {
-    content = <LabsPage snapshot={snapshot} onOpenTask={openTask} onNavigate={navigate} onAction={runLabAction} onDetectionAction={runDetectionAction} onBatchAction={runBatchAction} onStartDocker={startDockerDesktop} />
+    content = <LabsPage snapshot={snapshot} onOpenTask={openTask} onNavigate={navigate} onAction={runLabAction} onDetectionAction={runDetectionAction} onBatchAction={runBatchAction} onStartDocker={startDockerDesktop} onCheckImages={repository.getImageDependencies} />
   } else if (activeKey === 'findings') {
-    content = <FindingsPage findings={snapshot.findings} reports={snapshot.reports} repository={repository} initialSelectedReportId={selectedReportId} onArtifactSummary={setArtifactSummary} />
+    content = <FindingsPage key={selectedReportId ?? 'archive'} findings={snapshot.findings} reports={snapshot.reports} repository={repository} initialSelectedReportId={selectedReportId} onArtifactSummary={setArtifactSummary} />
   } else if (activeKey === 'targets') {
     content = <TargetDraftPage savedResult={savedTargetResult} onSaved={setSavedTargetResult} repository={repository} />
   } else if (activeKey === 'settings') {
@@ -146,11 +149,6 @@ export function App({ repository = defaultRepository }: AppProps) {
         <div className="inline-notice data-source-notice" role="status" aria-label="数据来源状态">
           <Info size={16} aria-hidden="true" />
           <span><strong>未连接本地执行服务</strong> · {connectionMessage || '当前任务状态未知；页面不会把失联误判为已停止。'}</span>
-        </div>
-      ) : !['local-app', 'source-audit', 'business-preparation'].includes(activeKey) && snapshot.source === 'loopback' && snapshot.dependency && !snapshot.dependency.dockerReady ? (
-        <div className="inline-notice data-source-notice" role="status" aria-label="依赖状态">
-          <Info size={16} aria-hidden="true" />
-          <span><strong>Docker 尚未就绪</strong> · {snapshot.dependency.message}</span>
         </div>
       ) : null}
       {content}

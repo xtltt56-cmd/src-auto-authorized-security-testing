@@ -14,6 +14,11 @@ const connectionMessages: Record<string, string> = {
   http_404: '当前模型 API ID 不可用，请恢复推荐值后重试。',
   http_429: '请求过于频繁或额度受限，请稍后再试。',
   request_failed: '连接失败：请检查网络和服务商状态。',
+  provider_timeout: '连接测试超时，请检查网络后手动重试。',
+  provider_test_unavailable: '本地执行服务暂不可用，请恢复连接后再试。',
+  provider_test_busy: '上一次测试仍在结束中，请稍后重试。',
+  provider_response_too_large: '服务商返回的内容超过连接测试上限。',
+  provider_redirect_blocked: '服务商返回了跳转，连接测试已停止。',
 }
 
 export function AISettingsPage({ repository }: { repository: TaskRepository }) {

@@ -9,6 +9,33 @@ from tests.test_openrouter_secret import PROJECT_ROOT, _ps_quote, _run_powershel
 
 
 class ProviderSettingsTests(unittest.TestCase):
+    def test_settings_probe_caps_response_without_echoing_body(self):
+        import io
+        from unittest.mock import patch
+        opener = lambda request, timeout: io.BytesIO(b'x' * (256 * 1024 + 1))
+        with patch('src_auto.provider_settings.load_saved_provider_key', return_value='test-placeholder'):
+            result = ProviderSettingsStore(PROJECT_ROOT, opener=opener).test_connection('deepseek')
+        self.assertEqual(result, {'ok': False, 'code': 'provider_response_too_large'})
+
+    def test_settings_probe_enforces_caller_budget_without_retry(self):
+        import threading
+        from unittest.mock import patch
+        calls = []
+        finish = threading.Event()
+        def opener(request, timeout):
+            calls.append(timeout)
+            finish.wait(2)
+            raise TimeoutError()
+        store = ProviderSettingsStore(PROJECT_ROOT, opener=opener)
+        try:
+            with patch('src_auto.provider_settings.load_saved_provider_key', return_value='test-placeholder'):
+                with patch('src_auto.provider_settings.PROVIDER_TEST_TIMEOUT', 0.05):
+                    self.assertEqual(store.test_connection('deepseek')['code'], 'provider_timeout')
+                    self.assertEqual(store.test_connection('deepseek')['code'], 'provider_test_busy')
+                    self.assertEqual(len(calls), 1)
+        finally:
+            finish.set()
+
     def test_inline_settings_never_returns_secret_and_saves_official_provider(self):
         parent = PROJECT_ROOT / 'validation'
         parent.mkdir(exist_ok=True)

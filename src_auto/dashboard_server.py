@@ -14,7 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .dashboard_control import DashboardControlService
 from .dashboard_identity import project_identity
@@ -239,7 +239,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "service": "src-auto-dashboard-api",
                 "serviceApiVersion": 3,
-                "capabilities": ['business-preparation-v1', 'business-execution-v1'],
+                "capabilities": ['business-preparation-v1', 'business-execution-v1', 'report-archive-v1'],
                 "pythonVersion": '.'.join(str(x) for x in sys.version_info[:3]),
                 "loopbackOnly": True,
                 "processId": os.getpid(),
@@ -286,13 +286,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._error(503, "snapshot_unavailable", "暂时无法读取本地靶场状态")
             return
-        if self.path in ('/api/drafts', '/api/review', '/api/artifacts'):
+        if self.path in ('/api/drafts', '/api/review', '/api/artifacts', '/api/artifacts?reports=0'):
             if not self._authorized(): return
             try:
                 workspace = self.server.workspace
                 if self.path == '/api/drafts': payload = {'drafts': workspace.list_drafts()}
                 elif self.path == '/api/review': payload = {'entries': workspace.review_targets()}
-                else: payload = workspace.artifacts()
+                else: payload = workspace.artifacts(include_reports=self.path == '/api/artifacts')
                 self._write_json(200, payload)
             except (OSError, ValueError, TypeError):
                 self._error(503, 'workspace_unavailable', '本地数据暂时无法读取，请检查项目目录')
@@ -304,11 +304,35 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError):
                 self._error(503, 'artifact_summary_unavailable', '本地候选统计暂时无法读取')
             return
-        report_match = _REPORT_ROUTE.fullmatch(self.path)
+        if self.path == '/api/dependencies/docker/images':
+            if not self._authorized(): return
+            self._write_json(200, self.server.service.image_dependencies())
+            return
+        route = urlsplit(self.path)
+        if route.path == '/api/reports':
+            if not self._authorized(): return
+            page = parse_qs(route.query, keep_blank_values=True).get('page', ['1'])
+            if len(page) != 1 or not re.fullmatch(r'[1-9][0-9]{0,5}', page[0]) or int(page[0]) > 100000:
+                self._error(400, 'report_page_invalid', '报告页码无效')
+                return
+            try:
+                self._write_json(200, self.server.workspace.report_index(int(page[0])))
+            except (OSError, ValueError):
+                self._error(503, 'report_inventory_unavailable', '报告目录暂时无法读取')
+            return
+        report_match = _REPORT_ROUTE.fullmatch(route.path)
         if report_match:
             if not self._authorized(): return
             try:
-                self._write_json(200, self.server.workspace.read_report(unquote(report_match.group(1))))
+                if route.query not in ('', 'view=preview'):
+                    self._error(400, 'report_view_invalid', '报告查看方式无效')
+                    return
+                payload = self.server.workspace.read_report(unquote(report_match.group(1)), preview=bool(route.query))
+                if len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 16 * 1024 * 1024:
+                    raise ValueError('report_too_large')
+                self._write_json(200, payload)
+            except FileNotFoundError:
+                self._error(404, 'report_missing', '未找到关联报告，文件可能已移动或删除')
             except ValueError as exc:
                 if str(exc) == 'report_too_large':
                     self._error(413, 'report_too_large', '报告超过安全导出上限，请在项目目录中查看')
@@ -518,7 +542,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = self.server.provider_settings.save(provider, document.get('apiKey', ''), document.get('model', ''))
-                self._write_json(200, result)
+                self._write_json(200, dict(result, sessionEnabled=self.server.remote_ai_session_enabled))
             except (ValueError, TypeError):
                 self._error(400, 'provider_settings_invalid', '请检查密钥和模型 API ID')
             except OSError:

@@ -7,6 +7,7 @@ container.  Vulnerability confirmation and Butian submission remain manual.
 """
 
 import json
+import locale
 import os
 import re
 import shutil
@@ -25,6 +26,19 @@ from .scope import ScopeGuard
 
 
 DEFAULT_JUICE_SHOP_URL = "http://127.0.0.1:3000/"
+
+
+def decode_process_diagnostic(value):
+    """Decode child diagnostics independently of the report and exit status."""
+    if not isinstance(value, bytes):
+        return str(value or ''), 'text'
+    encodings = ('utf-8-sig', 'mbcs') if os.name == 'nt' else ('utf-8-sig', locale.getpreferredencoding(False))
+    for encoding in encodings:
+        try:
+            return value.decode(encoding), encoding
+        except (UnicodeError, LookupError):
+            continue
+    return value.decode('utf-8', errors='replace'), 'replacement'
 DEFAULT_SAFE_TOOLS = ("httpx", "katana")
 MAX_RESPONSE_BYTES = 256 * 1024
 MAX_TOOL_OUTPUT_BYTES = 64 * 1024
@@ -549,26 +563,31 @@ def run_zap_quick_scan(
             command,
             cwd=str(jar.parent),
             capture_output=True,
-            text=True,
             timeout=int(timeout),
             check=False,
         )
     except FileNotFoundError:
         return {"status": "unavailable", "detail": "java_not_found", "report_path": str(output_path)}
     except subprocess.TimeoutExpired as exc:
+        stdout, out_encoding = decode_process_diagnostic(exc.stdout)
+        stderr, err_encoding = decode_process_diagnostic(exc.stderr)
         return {
             "status": "timeout",
             "detail": "zap_timeout",
             "returncode": None,
-            "stdout": str(exc.stdout or "")[-16000:],
-            "stderr": str(exc.stderr or "")[-16000:],
+            "stdout": stdout[-16000:],
+            "stderr": stderr[-16000:],
+            "diagnostic_encoding": {"stdout": out_encoding, "stderr": err_encoding},
             "report_path": str(output_path),
         }
+    stdout, out_encoding = decode_process_diagnostic(completed.stdout)
+    stderr, err_encoding = decode_process_diagnostic(completed.stderr)
     return {
         "status": "completed" if completed.returncode == 0 else "error",
         "detail": "",
         "returncode": completed.returncode,
-        "stdout": str(completed.stdout or "")[-16000:],
-        "stderr": str(completed.stderr or "")[-16000:],
+        "stdout": stdout[-16000:],
+        "stderr": stderr[-16000:],
+        "diagnostic_encoding": {"stdout": out_encoding, "stderr": err_encoding},
         "report_path": str(output_path),
     }

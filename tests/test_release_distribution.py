@@ -130,8 +130,11 @@ class ReleaseDistributionTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("workflow_dispatch", content)
-        self.assertIn("tags:", content)
-        self.assertIn("v*", content)
+        self.assertNotIn("\n  push:", content)
+        self.assertIn("approved_commit:", content)
+        self.assertIn("if: inputs.publish", content)
+        self.assertNotIn("--clobber", content)
+        self.assertIn("Get-FileHash", content)
         self.assertIn("permissions:", content)
         self.assertIn("contents: write", content)
         self.assertIn("python -m coverage run -m unittest discover", content)

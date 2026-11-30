@@ -187,7 +187,9 @@ Get-ChildItem -LiteralPath $stagingRoot -Recurse -File | Where-Object { $_.Lengt
         if(Select-String -LiteralPath $_.FullName -Pattern $secretPattern -Quiet -ErrorAction Stop){
             $secretHits += $_.FullName.Substring($stagingRoot.Length).TrimStart('\')
         }
-    } catch { }
+    } catch {
+        throw "无法检查分发文件中的敏感凭据：$($_.TargetObject)"
+    }
 }
 if($secretHits.Count -gt 0){
     $secretSample = $secretHits | Select-Object -First 20

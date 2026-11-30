@@ -102,7 +102,9 @@ export type ReportFile = {
   truncated?: boolean
 }
 
-export type ArtifactSummary = { candidateCount: number; reportCount: number }
+export type ReportListItem = Pick<ReportFile, 'id' | 'name' | 'relativePath' | 'sizeBytes'> & { modifiedAt?: number }
+export type ReportIndex = { items: ReportListItem[]; page: number; pageSize: number; total: number; warnings?: string[] }
+export type ArtifactSummary = { candidateCount: number | null; reportCount: number | null }
 
 export type TargetDraft = {
   projectName: string
