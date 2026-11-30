@@ -83,6 +83,8 @@ export type Finding = {
   prerequisites: string[]
   impact: string
   queueStatus?: FindingQueueStatus
+  queueActions?: FindingQueueStatus[]
+  lastReview?: { operator: string; note: string; at: string; from: string; to: string } | null
   vulnType?: string
   cwe?: string
   cvss?: number | null
@@ -207,6 +209,7 @@ export type LocalApplicationApproval = { approvalId: string; origin: string; sco
   requests: Array<{ path: string; method: string }>; dataPolicy?: string }
 
 export type DashboardSnapshot = {
+  platformVersion?: string
   source: 'local-fixture' | 'safe-placeholder' | 'loopback'
   dependency?: DependencyStatus
   tasks: TaskSummary[]

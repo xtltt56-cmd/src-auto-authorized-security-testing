@@ -1,7 +1,7 @@
 import { FileText, Flag, ShieldCheck } from 'lucide-react'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import type { TaskRepository } from '../lib/taskRepository'
-import type { ArtifactSummary, Finding, ReportFile, ReportIndex } from '../lib/types'
+import type { ArtifactSummary, Finding, FindingQueueStatus, ReportFile, ReportIndex } from '../lib/types'
 import { FindingDetail } from '../components/FindingDetail'
 import { FindingList } from '../components/FindingList'
 import { ReportViewer } from '../components/ReportViewer'
@@ -14,6 +14,47 @@ type FindingsPageProps = {
   onArtifactSummary?: (summary: ArtifactSummary) => void
 }
 
+const queueLabels: Record<FindingQueueStatus, string> = {
+  candidate: '候选', triaged: '已初判', confirmed: '已确认',
+  submission_ready: '待人工提交', submitted: '已人工提交', rejected: '已驳回',
+}
+
+function QueueEditor({ finding, repository, onSaved }: { finding: Finding; repository: TaskRepository; onSaved: () => Promise<void> }) {
+  const actions = finding.queueActions ?? []
+  const [status, setStatus] = useState<FindingQueueStatus | ''>('')
+  const [operator, setOperator] = useState('')
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  async function save() {
+    if (!repository.transitionFinding || !finding.fingerprint || !finding.queueStatus || !status) return
+    setBusy(true)
+    try {
+      await repository.transitionFinding({
+        fingerprint: finding.fingerprint, expectedStatus: finding.queueStatus, status,
+        operator: operator.trim(), reason: reason.trim(),
+      })
+      await onSaved()
+    } catch (error) {
+      setNotice(error instanceof Error && error.message === 'finding_status_changed'
+        ? '状态已被其他操作更新，请刷新后重新核对。' : '未能保存复核记录，请核对状态和填写内容。')
+    } finally { setBusy(false) }
+  }
+  return <section className="surface-panel agent-form">
+    <h4>记录人工复核</h4>
+    {finding.lastReview && <p>最近变更：{finding.lastReview.operator} · {finding.lastReview.note} · {finding.lastReview.at}</p>}
+    {actions.length > 0 && <form onSubmit={event => { event.preventDefault(); void save() }}>
+      <label>复核后状态<select value={status} onChange={event => setStatus(event.target.value as FindingQueueStatus | '')}>
+        <option value="">请选择</option>{actions.map(action => <option key={action} value={action}>{queueLabels[action]}</option>)}
+      </select></label>
+      <label>复核人<input value={operator} maxLength={80} onChange={event => setOperator(event.target.value)} required /></label>
+      <label>复核理由<input value={reason} maxLength={300} onChange={event => setReason(event.target.value)} required /></label>
+      <button className="action-button" disabled={busy || !status || !operator.trim() || !reason.trim()}>保存人工复核记录</button>
+    </form>}
+    {notice && <p role="alert">{notice}</p>}
+  </section>
+}
+
 export function FindingsPage({ findings: initialFindings, reports: initialReports, repository, initialSelectedReportId = null, onArtifactSummary }: FindingsPageProps) {
   const [data, setData] = useState({ findings: initialFindings, reports: initialReports })
   const [notice, setNotice] = useState('')
@@ -22,19 +63,24 @@ export function FindingsPage({ findings: initialFindings, reports: initialReport
   const [page, setPage] = useState(1)
   const [index, setIndex] = useState<ReportIndex | null>(null)
   const [preview, setPreview] = useState<{ id: string; report?: ReportFile; error?: string } | null>(null)
+  const [queueFilter, setQueueFilter] = useState<FindingQueueStatus | ''>('')
+  const loadRevision = useRef(0)
   const load = useCallback(async () => {
     if (!repository) return
+    const revision = ++loadRevision.current
     try {
-      const result = await repository.getArtifacts(false)
+      const result = await repository.getArtifacts(false, queueFilter || undefined)
+      if (revision !== loadRevision.current) return
       setData(result)
       if (onArtifactSummary) {
         const summary = await repository.getArtifactSummary().catch(() => ({ candidateCount: null, reportCount: null }))
+        if (revision !== loadRevision.current) return
         onArtifactSummary(summary)
       }
       setNotice(result.warnings?.join('；') || '已读取本地历史结果；这些结果不代表本次靶场启动的扫描成绩。')
     }
-    catch { setNotice('本地结果读取失败，请检查服务和报告目录。') }
-  }, [onArtifactSummary, repository])
+    catch { if (revision === loadRevision.current) setNotice('本地结果读取失败，请检查服务和报告目录。') }
+  }, [onArtifactSummary, repository, queueFilter])
   const refresh = async () => { setBusy(true); await load(); setBusy(false) }
   // oxlint-disable-next-line react/set-state-in-effect -- loading data is an external repository synchronization.
   useEffect(() => { void load().finally(() => setBusy(false)) }, [load])
@@ -79,10 +125,15 @@ export function FindingsPage({ findings: initialFindings, reports: initialReport
         <div className="page-heading-aside"><ShieldCheck size={17} aria-hidden="true" /><span>提交动作：人工完成</span></div>
       </div>
       <div className="review-safety surface-panel"><ShieldCheck size={18} aria-hidden="true" /><div><strong>这是候选，不是结论</strong><p>证据只来自本地夹具或离线审阅快照，账号、Token、完整响应和个人信息已脱敏。</p></div></div>
+      {repository && <label>候选状态筛选 <select value={queueFilter} onChange={event => setQueueFilter(event.target.value as FindingQueueStatus | '')}>
+        <option value="">全部状态</option>{Object.entries(queueLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select></label>}
       <div className="finding-layout">
         <FindingList findings={findings} selectedId={selectedFindingId} onSelect={(finding) => setSelectedFindingId(finding.id)} />
         <FindingDetail finding={selectedFinding} />
       </div>
+      {selectedFinding && repository?.transitionFinding && selectedFinding.fingerprint
+        && <QueueEditor key={selectedFinding.id + ':' + selectedFinding.queueStatus} finding={selectedFinding} repository={repository} onSaved={refresh} />}
       <button className="action-button" disabled={busy} onClick={() => { setRefreshIndex(value => value + 1); void refresh() }}>{busy ? '正在读取…' : '刷新本地候选与报告'}</button>
       <p role="status">{notice}</p>
       <div className="report-workspace">

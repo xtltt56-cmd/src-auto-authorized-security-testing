@@ -2,6 +2,7 @@
 data/*.sqlite3
 data/*.sqlite3-*
 data/backups/
+data/defense/
 data/model-migration-*/
 data/l4-fixtures/
 runs/*

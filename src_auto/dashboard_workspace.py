@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from .ai import _redact, _safe_url
 from .offline_scope_picker import inspect_review_targets
 from .target_review import review_target_selection
+from .store import Store
 
 
 _REPORT_SUFFIXES = frozenset(('.md', '.txt', '.json', '.html', '.log', '.xml'))
@@ -233,7 +234,28 @@ class DashboardWorkspace:
         return dict(id=relative, name=safe_text(path.name, 200), relativePath=relative,
                     sizeBytes=size, content=content, redacted=True, truncated=truncated)
 
-    def artifacts(self, include_reports=True):
+    def transition_finding(self, value):
+        fields = {'fingerprint', 'expectedStatus', 'status', 'operator', 'reason'}
+        if not isinstance(value, dict) or set(value) != fields or any(not isinstance(value[key], str) for key in fields):
+            raise ValueError('finding_transition_invalid')
+        fingerprint = value['fingerprint']
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', fingerprint):
+            raise ValueError('finding_transition_invalid')
+        operator = safe_text(value['operator'].strip(), 80)
+        reason = safe_text(value['reason'].strip(), 300)
+        if not operator or not reason or len(value['operator']) > 80 or len(value['reason']) > 300:
+            raise ValueError('finding_transition_invalid')
+        database = self._inside(self.root / 'data' / 'src_auto.sqlite3')
+        if not database.is_file():
+            raise ValueError('finding_not_found')
+        store = Store(database)
+        try:
+            status = store.transition_finding_status(fingerprint, value['status'], operator, reason, value['expectedStatus'])
+        finally:
+            store.close()
+        return {'status': status, 'networkContact': False}
+
+    def artifacts(self, include_reports=True, queue_status=None):
         reports, findings, warnings = [], [], []
         try:
             report_root, files, report_warnings = self._report_files() if include_reports else (None, [], [])
@@ -255,16 +277,19 @@ class DashboardWorkspace:
                 columns = {info[1] for info in connection.execute('PRAGMA table_info(findings)')}
                 optional = ('vuln_type', 'cwe', 'cvss', 'confidence', 'parameter', 'sources_json')
                 selected = ['id', 'title', 'url', 'severity', 'evidence', 'run_id', 'status', 'fingerprint']
+                if 'triage_json' in columns:
+                    selected.append('triage_json')
                 selected += [name for name in optional if name in columns]
-                query = 'SELECT ' + ','.join(selected) + ' FROM findings ORDER BY id DESC LIMIT 100'
-                for row in connection.execute(query):
+                where = ' WHERE status=?' if queue_status else ''
+                query = 'SELECT ' + ','.join(selected) + ' FROM findings' + where + ' ORDER BY id DESC LIMIT 100'
+                for row in connection.execute(query, (queue_status,) if queue_status else ()):
                     severity = row['severity'] if row['severity'] in ('high', 'medium', 'low', 'info') else 'info'
-                    queue_status = str(row['status'] or 'candidate')
-                    if queue_status not in _QUEUE_STATES:
-                        queue_status = 'candidate'
-                    if queue_status in ('confirmed', 'submission_ready', 'submitted'):
+                    current_status = str(row['status'] or 'candidate')
+                    if current_status not in _QUEUE_STATES:
+                        current_status = 'candidate'
+                    if current_status in ('confirmed', 'submission_ready', 'submitted'):
                         state = '已确认'
-                    elif queue_status == 'rejected':
+                    elif current_status == 'rejected':
                         state = '已驳回'
                     else:
                         state = '待人工复核'
@@ -280,11 +305,22 @@ class DashboardWorkspace:
                                                     templateId=safe_text(source.get('template_id'), 120)))
                     cvss = row['cvss'] if 'cvss' in columns else None
                     confidence = row['confidence'] if 'confidence' in columns else None
+                    last_review = None
+                    if 'triage_json' in columns:
+                        try:
+                            triage = json.loads(row['triage_json'] or '{}')
+                            event = triage.get('queue') if isinstance(triage, dict) else None
+                            if isinstance(event, dict):
+                                last_review = {key: safe_text(event.get(key), 300) for key in ('operator', 'note', 'at', 'from', 'to')}
+                        except (ValueError, TypeError):
+                            pass
                     findings.append(dict(id=str(row['id']), title=safe_text(row['title'], 300), url=_safe_url(row['url']), severity=severity,
                                          source='历史运行 ' + safe_text(row['run_id'], 100), state=state,
                                          summary='从本地结果数据库读取，不代表本次靶场启动发现的漏洞',
                                          evidence=safe_text(row['evidence'], 2000), prerequisites=[], impact='需人工复核',
-                                         queueStatus=queue_status,
+                                         queueStatus=current_status,
+                                         queueActions=sorted(Store._FINDING_QUEUE.get(current_status, ())),
+                                         lastReview=last_review,
                                          vulnType=safe_text(row['vuln_type'], 80) if 'vuln_type' in columns else '',
                                          cwe=safe_text(row['cwe'], 80) if 'cwe' in columns else '',
                                          cvss=float(cvss) if cvss is not None else None,

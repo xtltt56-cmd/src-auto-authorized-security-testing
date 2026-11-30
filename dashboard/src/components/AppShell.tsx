@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { FileSearch, Flag, Gauge, LayoutDashboard, Settings2, ShieldCheck, Target, TestTube2, Monitor } from 'lucide-react'
 
-export type NavKey = 'overview' | 'labs' | 'targets' | 'review' | 'findings' | 'settings' | 'agent' | 'local-app' | 'source-audit' | 'business-preparation'
+export type NavKey = 'overview' | 'labs' | 'targets' | 'review' | 'findings' | 'settings' | 'agent' | 'local-app' | 'source-audit' | 'business-preparation' | 'defense'
 
 type AppShellProps = {
   activeKey: NavKey
@@ -21,6 +21,7 @@ const navItems: Array<{ key: NavKey; label: string; icon: typeof LayoutDashboard
   { key: 'targets', label: '目标与授权', icon: Target },
   { key: 'review', label: '离线审阅', icon: FileSearch },
   { key: 'findings', label: '候选与报告', icon: Flag },
+  { key: 'defense', label: '离线防护', icon: ShieldCheck },
   { key: 'settings', label: '系统设置', icon: Settings2 },
 ]
 

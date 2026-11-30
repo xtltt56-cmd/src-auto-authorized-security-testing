@@ -1,5 +1,22 @@
 import { test, expect } from '@playwright/test'
 
+test('registers a local defensive asset and opens its aggregate report', async ({ page }) => {
+  await page.goto('/?page=defense')
+  await page.getByLabel('资产 ID').fill('desktop-fixture')
+  await page.getByLabel('自有域名').fill('example.com')
+  await page.getByLabel('授权说明').fill('合成记录')
+  await page.getByRole('checkbox', { name: '我已核对资产所有权' }).check()
+  await page.getByRole('button', { name: '保存资产登记' }).click()
+  await expect(page.getByText('资产已登记。', { exact: true })).toBeVisible()
+  await page.getByLabel('日志文件名').fill('offline-check.jsonl')
+  await page.getByRole('button', { name: '生成离线防护报告' }).click()
+  await expect(page.getByText('已处理 1 条记录。')).toBeVisible()
+  await page.getByRole('button', { name: '查看离线防护报告' }).click()
+  const report = page.getByLabel(/^报告内容：defense-/)
+  await expect(report).toContainText('"4xx": 1')
+  await expect(report).not.toContainText('private-marker')
+})
+
 test('real API saves draft across reload and renders actual offline review and report files', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))

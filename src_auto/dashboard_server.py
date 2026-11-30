@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import secrets
+import sqlite3
 import sys
 import os
 import subprocess
@@ -20,6 +21,8 @@ from .dashboard_control import DashboardControlService
 from .dashboard_identity import project_identity
 from .local_labs import LocalLabManager
 from .dashboard_workspace import DashboardWorkspace
+from .dashboard_defense import DashboardDefense
+from . import __version__
 from .provider_settings import ProviderSettingsStore
 from .remote_ai import remote_session_consent_enabled
 
@@ -239,7 +242,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "service": "src-auto-dashboard-api",
                 "serviceApiVersion": 3,
-                "capabilities": ['business-preparation-v1', 'business-execution-v1', 'report-archive-v1'],
+                "capabilities": ['business-preparation-v1', 'business-execution-v1', 'report-archive-v1', 'defense-workspace-v1'],
                 "pythonVersion": '.'.join(str(x) for x in sys.version_info[:3]),
                 "loopbackOnly": True,
                 "processId": os.getpid(),
@@ -282,17 +285,24 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 return
             try:
-                self._write_json(200, self.server.service.snapshot())
+                self._write_json(200, dict(self.server.service.snapshot(), platformVersion=__version__))
             except Exception:
                 self._error(503, "snapshot_unavailable", "暂时无法读取本地靶场状态")
             return
-        if self.path in ('/api/drafts', '/api/review', '/api/artifacts', '/api/artifacts?reports=0'):
+        route = urlsplit(self.path)
+        if self.path in ('/api/drafts', '/api/review') or route.path == '/api/artifacts':
             if not self._authorized(): return
             try:
                 workspace = self.server.workspace
                 if self.path == '/api/drafts': payload = {'drafts': workspace.list_drafts()}
                 elif self.path == '/api/review': payload = {'entries': workspace.review_targets()}
-                else: payload = workspace.artifacts(include_reports=self.path == '/api/artifacts')
+                else:
+                    criteria = parse_qs(route.query, keep_blank_values=True)
+                    queue = criteria.get('queue', [''])
+                    if len(queue) != 1 or (queue[0] and queue[0] not in {'candidate', 'triaged', 'confirmed', 'submission_ready', 'submitted', 'rejected'}):
+                        self._error(400, 'candidate_filter_invalid', '候选筛选状态无效')
+                        return
+                    payload = workspace.artifacts(include_reports=criteria.get('reports') != ['0'], queue_status=queue[0])
                 self._write_json(200, payload)
             except (OSError, ValueError, TypeError):
                 self._error(503, 'workspace_unavailable', '本地数据暂时无法读取，请检查项目目录')
@@ -308,7 +318,6 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if not self._authorized(): return
             self._write_json(200, self.server.service.image_dependencies())
             return
-        route = urlsplit(self.path)
         if route.path == '/api/reports':
             if not self._authorized(): return
             page = parse_qs(route.query, keep_blank_values=True).get('page', ['1'])
@@ -512,6 +521,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 self._error(503, 'draft_save_failed', '草稿未保存，请检查项目目录权限')
             return
+        if self.path in ('/api/defense/register', '/api/defense/report', '/api/findings/transition'):
+            try:
+                if self.path == '/api/findings/transition':
+                    payload = self.server.workspace.transition_finding(document)
+                elif self.path == '/api/defense/register':
+                    payload = self.server.defense.register(document)
+                else:
+                    payload = self.server.defense.report(document)
+                self._write_json(200, payload)
+            except FileExistsError:
+                self._error(409, 'defense_asset_exists', '资产 ID 已登记，可使用已有资产生成报告')
+            except FileNotFoundError:
+                self._error(404, 'defense_file_missing', '未找到该资产记录或项目日志文件')
+            except ValueError as exc:
+                known = {'finding_not_found', 'finding_status_changed', 'invalid_transition',
+                         'defense_log_no_records', 'defense_file_invalid', 'defense_log_name_invalid'}
+                code = str(exc) if str(exc) in known else 'local_review_invalid'
+                self._error(409 if code == 'finding_status_changed' else 400, code, '请核对当前状态、资产登记或项目日志文件')
+            except (OSError, sqlite3.Error):
+                self._error(503, 'local_review_unavailable', '本机审阅数据暂时不可读取或保存')
+            return
         if self.path == '/api/settings/openrouter':
             if document:
                 self._error(400, 'empty_body_required', '设置窗口入口不接受额外参数')
@@ -614,6 +644,7 @@ def create_server(service, port=4174, token=None, allowed_origin=_ALLOWED_ORIGIN
         remote_ai_enabled=remote_ai_enabled,
     )
     server.workspace = DashboardWorkspace(project_root or Path(__file__).resolve().parents[1])
+    server.defense = DashboardDefense(project_root or Path(__file__).resolve().parents[1])
     server.project_id = project_identity(project_root)
     server.provider_settings = ProviderSettingsStore(project_root or Path(__file__).resolve().parents[1])
     from .business_preparation import BusinessPreparation

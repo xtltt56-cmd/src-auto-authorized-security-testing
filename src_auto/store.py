@@ -550,7 +550,8 @@ class Store:
         "rejected": {"candidate"},
     }
 
-    def transition_finding_status(self, fingerprint: str, new_status: str, operator: str = "", note: str = "") -> str:
+    def transition_finding_status(self, fingerprint: str, new_status: str, operator: str = "", note: str = "",
+                                  expected_status: Optional[str] = None) -> str:
         """Move a finding through the manual submission queue, fail-closed.
 
         Only reviewed forward steps (plus reject/reopen) are allowed. ``submitted``
@@ -566,6 +567,8 @@ class Store:
         if row is None:
             raise ValueError("finding_not_found")
         current = str(row["status"])
+        if expected_status is not None and expected_status != current:
+            raise ValueError("finding_status_changed")
         if target not in self._FINDING_QUEUE.get(current, set()):
             raise ValueError("invalid_transition")
         actor = str(operator or "").strip()
@@ -579,10 +582,15 @@ class Store:
             "note": redact_data(str(note or ""), 300),
             "at": utc_now(),
         }
-        self.conn.execute(
-            "UPDATE findings SET status=?,triage_json=?,last_seen=? WHERE fingerprint=?",
-            (target, json.dumps(redact_data(triage), ensure_ascii=False, sort_keys=True), utc_now(), fingerprint),
+        history = triage.get("queue_history")
+        triage["queue_history"] = (history[-23:] if isinstance(history, list) else []) + [triage["queue"]]
+        cursor = self.conn.execute(
+            "UPDATE findings SET status=?,triage_json=?,last_seen=? WHERE fingerprint=? AND status=?",
+            (target, json.dumps(redact_data(triage), ensure_ascii=False, sort_keys=True), utc_now(), fingerprint, current),
         )
+        if cursor.rowcount != 1:
+            self.conn.rollback()
+            raise ValueError("finding_status_changed")
         self.conn.commit()
         return target
 

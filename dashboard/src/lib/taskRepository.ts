@@ -1,7 +1,7 @@
 import { fixtureSnapshot } from './fixtures'
 import type { SourceAuditDraft, SourceAuditApproval } from './types'
 import type { AgentSnapshot, AgentStart, LocalApplicationDraft, LocalApplicationApproval, LocalTarget, LocalTargetDraft } from './types'
-import type { AIConnectionResult, AIProviderSettings, ArtifactSummary, DashboardSnapshot, ReportFile, ReportIndex, TaskEvent, TaskState, TaskSummary, TargetDraft, TargetDraftResult, ReviewEntry } from './types'
+import type { AIConnectionResult, AIProviderSettings, ArtifactSummary, DashboardSnapshot, FindingQueueStatus, ReportFile, ReportIndex, TaskEvent, TaskState, TaskSummary, TargetDraft, TargetDraftResult, ReviewEntry } from './types'
 import { validateTargetDraft } from './validation'
 import type { BusinessPreparationSnapshot, BusinessPreparationDraft, BusinessPreparationRow, BusinessPreparationPreview, BusinessSessionInput, BusinessExecutionDraft, BusinessExecutionApproval } from './types'
 
@@ -46,7 +46,10 @@ export interface TaskRepository {
   listDrafts(): Promise<TargetDraftResult[]>
   saveDraft(draft: TargetDraft): Promise<TargetDraftResult>
   reviewTargets(): Promise<ReviewEntry[]>
-  getArtifacts(includeReports?: boolean): Promise<Pick<DashboardSnapshot, 'findings' | 'reports'> & { warnings?: string[] }>
+  getArtifacts(includeReports?: boolean, queue?: FindingQueueStatus): Promise<Pick<DashboardSnapshot, 'findings' | 'reports'> & { warnings?: string[] }>
+  transitionFinding?(value: { fingerprint: string; expectedStatus: FindingQueueStatus; status: FindingQueueStatus; operator: string; reason: string }): Promise<{ status: FindingQueueStatus }>
+  registerDefenseAsset?(value: { asset_id: string; domain: string; authorization_source: string; confirmed_owned: boolean }): Promise<{ assetId: string; confirmedOwned: boolean }>
+  createDefenseReport?(value: { assetId: string; logName: string }): Promise<{ reportId: string; eventCount: number; truncated: boolean }>
   getArtifactSummary(): Promise<ArtifactSummary>
   getReportIndex(page: number): Promise<ReportIndex>
   previewReport(reportId: string): Promise<ReportFile>
@@ -108,7 +111,7 @@ export const createFixtureRepository = (initialSnapshot: DashboardSnapshot = fix
       return result
     },
     async reviewTargets() { return [] },
-    async getArtifacts() { return { findings: clone(state.findings), reports: clone(state.reports) } },
+    async getArtifacts(_includeReports, queue) { return { findings: clone(state.findings.filter(f => !queue || (f.queueStatus ?? 'candidate') === queue)), reports: clone(state.reports) } },
     async getArtifactSummary() { return { candidateCount: state.findings.length, reportCount: state.reports.length } },
     async getReportIndex(page) {
       const items = state.reports.slice((page - 1) * 30, page * 30).map(({ id, name, relativePath, sizeBytes }) => ({ id, name, relativePath, sizeBytes }))
@@ -333,7 +336,15 @@ export const createLoopbackRepository = (baseUrl = '/api', fetchImpl: FetchLike 
     async listDrafts() { return (await request<{ drafts: TargetDraftResult[] }>('/drafts')).drafts },
     saveDraft: (draft) => request<TargetDraftResult>('/drafts', { method: 'POST', body: JSON.stringify(draft) }),
     async reviewTargets() { return (await request<{ entries: ReviewEntry[] }>('/review')).entries },
-    getArtifacts: (includeReports = true) => request(includeReports ? '/artifacts' : '/artifacts?reports=0'),
+    getArtifacts: (includeReports = true, queue) => {
+      const query = new URLSearchParams()
+      if (!includeReports) query.set('reports', '0')
+      if (queue) query.set('queue', queue)
+      return request('/artifacts' + (query.toString() ? '?' + query.toString() : ''))
+    },
+    transitionFinding: value => request('/findings/transition', { method: 'POST', body: JSON.stringify(value) }),
+    registerDefenseAsset: value => request('/defense/register', { method: 'POST', body: JSON.stringify(value) }),
+    createDefenseReport: value => request('/defense/report', { method: 'POST', body: JSON.stringify(value) }),
     getArtifactSummary: () => request('/artifacts/summary'),
     getReportIndex: (page) => request('/reports?page=' + String(page)),
     previewReport: (reportId) => request('/reports/' + encodeURIComponent(reportId) + '?view=preview'),

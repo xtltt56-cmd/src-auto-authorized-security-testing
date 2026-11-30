@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory(dir=str(artifact_root)) as temporary:
 }''', encoding='utf-8')
     (workspace / 'reports' / 'lab' / 'nested').mkdir(parents=True)
     (workspace / 'reports' / 'lab' / 'nested' / 'acceptance.md').write_text('# 本地验收报告\n真实文件内容\nAuthorization: Bearer dummy-secret', encoding='utf-8')
+    (workspace / 'logs').mkdir()
+    (workspace / 'logs' / 'offline-check.jsonl').write_text(
+        '{"status":403,"ip":"192.0.2.17","url":"/internal-example?value=private-marker"}\n', encoding='utf-8')
     server = create_server(IdleService(), project_root=workspace)
     try: server.serve_forever()
     finally: server.server_close()

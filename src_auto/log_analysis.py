@@ -68,37 +68,43 @@ def parse_defensive_log(path: Path, max_events: int = 10000, project_root: Optio
     source_path = _contained_log_path(Path(path), project_root)
     if not source_path.is_file():
         raise LogAnalysisError("log_file_not_found")
-    events: List[DefensiveEvent] = []
     with source_path.open("r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            if len(events) >= int(max_events):
-                break
-            if not line.strip():
-                continue
-            try:
-                raw = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(raw, Mapping):
-                continue
-            source = str(raw.get("source", raw.get("service", raw.get("log_type", "generic")))).strip().lower()
-            if source not in {"nginx", "wazuh", "zeek", "suricata"}:
-                source = "generic"
-            event_type = str(raw.get("event_type", raw.get("type", raw.get("category", "observation")))).strip().lower()
-            category = "alert" if event_type in {"alert", "signature", "intrusion", "anomaly"} else "observation"
-            status_class = _status_class(_nested_value(raw, "status", "status_code", "http_status"))
-            raw_ip = str(_nested_value(raw, "ip", "client_ip", "src_ip", "source_ip") or "").strip()
-            fingerprint = _short_hash(raw_ip) if raw_ip else ""
-            events.append(
-                DefensiveEvent(
-                    timestamp=str(raw.get("timestamp", raw.get("ts", "")))[:80],
-                    source=source,
-                    category=category,
-                    status_class=status_class,
-                    path=_event_path(raw),
-                    client_fingerprint=fingerprint,
-                )
+        return parse_defensive_lines(handle, max_events)
+
+
+def parse_defensive_lines(lines: Iterable[str], max_events: int = 10000) -> List[DefensiveEvent]:
+    if not 1 <= max_events <= 50000:
+        raise LogAnalysisError("max_events_out_of_range")
+    events: List[DefensiveEvent] = []
+    for line in lines:
+        if len(events) >= int(max_events):
+            break
+        if not line.strip():
+            continue
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(raw, Mapping):
+            continue
+        source = str(raw.get("source", raw.get("service", raw.get("log_type", "generic")))).strip().lower()
+        if source not in {"nginx", "wazuh", "zeek", "suricata"}:
+            source = "generic"
+        event_type = str(raw.get("event_type", raw.get("type", raw.get("category", "observation")))).strip().lower()
+        category = "alert" if event_type in {"alert", "signature", "intrusion", "anomaly"} else "observation"
+        status_class = _status_class(_nested_value(raw, "status", "status_code", "http_status"))
+        raw_ip = str(_nested_value(raw, "ip", "client_ip", "src_ip", "source_ip") or "").strip()
+        fingerprint = _short_hash(raw_ip) if raw_ip else ""
+        events.append(
+            DefensiveEvent(
+                timestamp=str(raw.get("timestamp", raw.get("ts", "")))[:80],
+                source=source,
+                category=category,
+                status_class=status_class,
+                path=_event_path(raw),
+                client_fingerprint=fingerprint,
             )
+        )
     return events
 
 

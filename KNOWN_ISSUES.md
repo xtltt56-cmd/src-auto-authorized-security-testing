@@ -1,8 +1,10 @@
 # 已知问题与诚实限制
 
+> **v0.19.0 功能范围：** 新增的离线防护只保存本地资产登记和日志汇总。Docker 与云端条件分别验收，候选状态记录由人工填写。
+
 > **v0.18.1 验收说明：** 历史 Windows 日志记录了三处子进程解码异常。修订版对诊断字节显式解码，原 v0.18.0 五靶场单轮与 DeepSeek 5/5 仍是两套历史证据。重复运行稳定性另行验收。
 
-> **当前发布读取规则：** 当前源码版本为 `v0.18.1`；版本范围以 [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md) 为准，正式发行与下载以 [GitHub Releases](https://github.com/xtltt56-cmd/src-auto-authorized-security-testing/releases/latest) 为准。下方历史记录只描述对应日期和版本，不能覆盖当前状态或证明未知问题已经解决。
+> **当前发布读取规则：** 当前源码版本为 `v0.19.0`；版本范围以 [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md) 为准，正式发行与下载以 [GitHub Releases](https://github.com/xtltt56-cmd/src-auto-authorized-security-testing/releases/latest) 为准。下方历史记录只描述对应日期和版本，不能覆盖当前状态或证明未知问题已经解决。
 
 ## 2026-10-14 v0.14.2 当前修复
 

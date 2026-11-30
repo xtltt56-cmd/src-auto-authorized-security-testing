@@ -45,6 +45,18 @@ export function OverviewPage({ snapshot, onNavigate, onOpenTask, artifactSummary
         <span className="hero-safety-mode">网络接触：仅回环</span>
       </div>
 
+      {snapshot.source === 'loopback' && <section className="surface-panel agent-form" aria-label="当前版本与功能状态">
+        <h4>全功能版 {snapshot.platformVersion ? 'v' + snapshot.platformVersion : '· 版本未返回'}</h4>
+        <p>本地服务已连接，可直接查看报告、登记授权草稿和使用离线防护。</p>
+        <p>{snapshot.dependency?.dockerReady ? 'Docker 引擎已连接，可在靶场页检查镜像和容器。'
+          : '本地靶场及容器工具需要 Docker，可到靶场页查看准备步骤。'}</p>
+        <p>远程模型需要保存供应商密钥，并在本次启动时允许使用云端。</p>
+        <div className="inline-actions">
+          <button className="action-button" onClick={() => onNavigate('defense')}>打开离线防护</button>
+          <button className="action-button" onClick={() => onNavigate('settings')}>打开模型设置</button>
+        </div>
+      </section>}
+
       <section className="quick-start" aria-labelledby="quick-start-title">
         <div className="section-heading">
           <div><h4 id="quick-start-title">快速开始</h4><p>从下面三步任选一项，每一步都会明确展示下一步和安全边界。</p></div>

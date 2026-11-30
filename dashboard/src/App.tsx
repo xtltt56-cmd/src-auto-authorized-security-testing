@@ -14,12 +14,13 @@ import { BusinessPreparationPage } from './pages/BusinessPreparationPage'
 import { OfflineReviewPage } from './pages/OfflineReviewPage'
 import { createLoopbackRepository, type TaskRepository } from './lib/taskRepository'
 import { safeDefaultSnapshot } from './lib/fixtures'
+import { DefensePage } from './pages/DefensePage'
 import type { ArtifactSummary, DashboardSnapshot, TargetDraftResult } from './lib/types'
 
 type AppProps = { repository?: TaskRepository }
 
 const defaultRepository = createLoopbackRepository('/api')
-const navKeys: NavKey[] = ['overview', 'labs', 'agent', 'local-app', 'business-preparation', 'source-audit', 'targets', 'review', 'findings', 'settings']
+const navKeys: NavKey[] = ['overview', 'labs', 'agent', 'local-app', 'business-preparation', 'source-audit', 'targets', 'review', 'findings', 'settings', 'defense']
 
 const initialNavKey = (): NavKey => {
   const requested = new URLSearchParams(window.location.search).get('page') as NavKey | null
@@ -37,6 +38,7 @@ const pageMeta: Record<NavKey, { title: string; description: string }> = {
   'local-app': { title: '本机应用审查', description: '精确路由 · 人工审批 · 真实只读检查 · 覆盖与报告' },
   'source-audit': { title: '源码安全审查', description: '独立目录授权 · 断网静态分析 · 文件与行号 · 人工复核' },
   'business-preparation': { title: '隔离业务验证', description: '测试会话 · 四角色对象对照 · 固定输入正负例 · 独立审批与报告' },
+  defense: { title: '离线防护', description: '自有资产登记与本机日志报告' },
 }
 
 export function App({ repository = defaultRepository }: AppProps) {
@@ -133,6 +135,8 @@ export function App({ repository = defaultRepository }: AppProps) {
     content = <SourceAuditPage repository={repository} onOpenReport={openTaskReport} />
   } else if (activeKey === 'business-preparation') {
     content = <BusinessPreparationPage repository={repository} />
+  } else if (activeKey === 'defense') {
+    content = <DefensePage repository={repository} onOpenReport={openTaskReport} />
   } else {
     content = <OfflineReviewPage repository={repository} />
   }
