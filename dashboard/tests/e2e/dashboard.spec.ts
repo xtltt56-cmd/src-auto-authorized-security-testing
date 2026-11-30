@@ -43,7 +43,7 @@ test('starts truthfully idle when the local execution service is disconnected', 
   await expect(page.getByRole('button', { name: '停止任务' })).toBeDisabled()
   await page.getByRole('button', { name: '查看报告' }).click()
   await expect(page.getByRole('heading', { name: '候选漏洞与报告' })).toBeVisible()
-  await expect(page.getByText('暂无报告文件', { exact: true })).toBeVisible()
+  await expect(page.getByText('报告目录暂时无法读取', { exact: true })).toBeVisible()
 
   expect(consoleErrors, consoleErrors.join('\n')).toEqual([])
   expect(externalRequests, externalRequests.join('\n')).toEqual([])
