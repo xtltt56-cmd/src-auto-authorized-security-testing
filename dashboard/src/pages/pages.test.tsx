@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import { App } from '../App'
 import { createFixtureRepository } from '../lib/taskRepository'
+import { DefensePage } from './DefensePage'
+import { FindingsPage } from './FindingsPage'
+import { OverviewPage } from './OverviewPage'
+import { safeDefaultSnapshot } from '../lib/fixtures'
 
 const localLabExpectations = [
   { name: 'Juice Shop', port: '127.0.0.1:3000', taskName: 'Juice Shop · 本地任务' },
@@ -13,6 +17,72 @@ const localLabExpectations = [
 ] as const
 
 describe('dashboard pages', () => {
+  it('uses the server cursor for older results and resets it when the status filter changes', async () => {
+    const user = userEvent.setup()
+    const repository = createFixtureRepository()
+    const { findings } = await repository.getArtifacts()
+    const newest = { ...findings[0], id: '51', title: '最新候选' }
+    const older = { ...findings[0], id: '1', title: '较早候选' }
+    repository.getArtifacts = vi.fn(async (_include, status, before) => ({
+      findings: status ? [] : before === 0 ? [newest] : [older],
+      reports: [], nextCursor: status || before !== 0 ? null : 51,
+    }))
+    render(<FindingsPage findings={[]} reports={[]} repository={repository} />)
+
+    expect(await screen.findByRole('button', { name: '最新候选' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '下一页候选' }))
+    expect(await screen.findByRole('button', { name: '较早候选' })).toBeVisible()
+    expect(repository.getArtifacts).toHaveBeenLastCalledWith(false, undefined, 51)
+    await user.click(screen.getByRole('button', { name: '上一页候选' }))
+    expect(await screen.findByRole('button', { name: '最新候选' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '下一页候选' }))
+    await screen.findByRole('button', { name: '较早候选' })
+    await user.selectOptions(screen.getByLabelText('候选状态筛选'), 'confirmed')
+    expect(repository.getArtifacts).toHaveBeenLastCalledWith(false, 'confirmed', 0)
+    expect(screen.queryByRole('navigation', { name: '候选分页' })).not.toBeInTheDocument()
+  })
+
+  it('recovers the local defense catalog and preserves an edit when its revision is stale', async () => {
+    const user = userEvent.setup()
+    const repository = createFixtureRepository()
+    const asset = { assetId: 'local-fixture', domain: 'example.test', authorizationSource: '本机授权', confirmedOwned: true, revision: 3 }
+    repository.getDefenseCatalog = vi.fn().mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue({ assets: [asset], logs: [{ name: 'access.jsonl', sizeBytes: 10 }] })
+    repository.registerDefenseAsset = vi.fn().mockRejectedValueOnce(new Error('defense_asset_changed'))
+    render(<DefensePage repository={repository} onOpenReport={vi.fn()} />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('资产或日志列表暂时不可读')
+    await user.click(screen.getByRole('button', { name: '刷新资产与日志列表' }))
+    await screen.findByRole('option', { name: 'local-fixture · example.test' })
+    await user.selectOptions(screen.getByLabelText('已有资产'), 'local-fixture')
+    const authorization = screen.getByLabelText('授权说明')
+    await user.clear(authorization)
+    await user.type(authorization, '待核对的更改')
+    await user.click(screen.getByRole('button', { name: '保存资产登记' }))
+    expect(await screen.findByText(/资产信息已被其他操作更新/)).toBeVisible()
+    expect(authorization).toHaveValue('待核对的更改')
+    expect(repository.registerDefenseAsset).toHaveBeenCalledWith(expect.objectContaining({
+      asset_id: 'local-fixture', expectedRevision: 3,
+    }))
+  })
+
+  it('copies only the approved diagnostic fields and surfaces clipboard errors', async () => {
+    const user = userEvent.setup()
+    const clipboard = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('clipboard denied'))
+    try {
+      render(<OverviewPage snapshot={{ ...safeDefaultSnapshot, platformVersion: 'private-path-marker' }}
+        artifactSummary={{ candidateCount: 3, reportCount: null }} onNavigate={vi.fn()} onOpenTask={vi.fn()} />)
+      const copy = screen.getByRole('button', { name: '复制脱敏诊断' })
+      await user.click(copy)
+      expect(await screen.findByText('诊断摘要已复制。')).toBeVisible()
+      expect(clipboard).toHaveBeenCalledWith(expect.stringContaining('候选统计 3'))
+      expect(clipboard.mock.calls[0][0]).not.toContain('private-path-marker')
+      await user.click(copy)
+      expect(await screen.findByText('浏览器未能写入剪贴板。')).toBeVisible()
+    } finally { clipboard.mockRestore() }
+  })
+
   it('starts in a truthful idle state when no execution service is connected', async () => {
     const user = userEvent.setup()
     render(<App />)
