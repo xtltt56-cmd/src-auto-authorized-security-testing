@@ -10,6 +10,33 @@ from tests.test_openrouter_secret import PROJECT_ROOT, _ps_quote, _run_powershel
 
 
 class ProviderSettingsTests(unittest.TestCase):
+    def test_corrupted_provider_remains_selectable_for_explicit_key_replacement(self):
+        parent = PROJECT_ROOT / 'validation'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=str(parent)) as temporary:
+            root = Path(temporary)
+            config = root / 'config'
+            secrets = config / 'secrets'
+            secrets.mkdir(parents=True)
+            (config / 'models.yaml').write_text(json.dumps({'remote_providers': {
+                name: {'endpoint': endpoint} for name, endpoint in OFFICIAL_ENDPOINTS.items()
+            }}), encoding='utf-8')
+            broken = secrets / 'deepseek_settings.json'
+            broken.write_text('corrupted-private-fixture', encoding='utf-8')
+            store = ProviderSettingsStore(root)
+            providers = {item['id']: item for item in store.public_status()['providers']}
+            self.assertTrue(providers['deepseek']['settingsUnreadable'])
+            self.assertFalse(providers['deepseek']['keySaved'])
+            self.assertFalse(providers['zhipu'].get('settingsUnreadable', False))
+            self.assertNotIn('corrupted-private-fixture', json.dumps(providers))
+            with self.assertRaises(ValueError):
+                store.save('deepseek', '', 'fixture-model')
+            self.assertEqual(broken.read_text(encoding='utf-8'), 'corrupted-private-fixture')
+            self.assertTrue(store.save('deepseek', 'synthetic-replacement-key', 'fixture-model')['keySaved'])
+            updated = store.public_status()['providers'][0]
+            self.assertEqual(updated['model'], 'fixture-model')
+            self.assertFalse(updated.get('settingsUnreadable', False))
+
     def test_failed_atomic_save_preserves_previous_key_and_model(self):
         parent = PROJECT_ROOT / 'validation'
         with tempfile.TemporaryDirectory(dir=str(parent)) as temporary:

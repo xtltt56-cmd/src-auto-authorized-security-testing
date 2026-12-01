@@ -4,6 +4,29 @@ import { expect, it, vi } from 'vitest'
 import { AISettingsPage } from './AISettingsPage'
 import { createFixtureRepository } from '../lib/taskRepository'
 
+it('allows a damaged provider record to be replaced only with an explicitly entered key', async () => {
+  const user = userEvent.setup()
+  const repository = createFixtureRepository()
+  const providers = await repository.listAIProviders()
+  const damaged = { ...providers[0], keySaved: false, settingsUnreadable: true }
+  repository.listAIProviders = vi.fn().mockResolvedValue([damaged, ...providers.slice(1)])
+  repository.saveAIProvider = vi.fn().mockResolvedValue({ ...damaged, keySaved: true, settingsUnreadable: false })
+  repository.testAIProvider = vi.fn()
+  render(<AISettingsPage repository={repository} />)
+
+  expect(await screen.findByText('本地设置不可读')).toBeVisible()
+  expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '测试连接' })).toBeDisabled()
+  await user.click(screen.getAllByRole('tab')[1])
+  expect(screen.queryByText('本地设置不可读')).not.toBeInTheDocument()
+  await user.click(screen.getAllByRole('tab')[0])
+  await user.type(screen.getByLabelText('API 密钥'), 'synthetic-replacement-key')
+  await user.click(screen.getByRole('button', { name: '保存设置' }))
+  expect(await screen.findByText('已保存加密密钥')).toBeVisible()
+  expect(screen.getByLabelText('API 密钥')).toHaveValue('')
+  expect(repository.testAIProvider).not.toHaveBeenCalled()
+})
+
 it('saves a key inline without opening another window or echoing the key', async () => {
   const repository = createFixtureRepository()
   repository.saveAIProvider = vi.fn().mockResolvedValue({ id: 'deepseek', displayName: 'DeepSeek V4.1 Flash', model: 'deepseek-flash', officialModel: 'deepseek-flash', keySaved: true, endpointHost: 'api.deepseek.com' })

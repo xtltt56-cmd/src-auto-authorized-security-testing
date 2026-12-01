@@ -109,7 +109,7 @@ export function AISettingsPage({ repository }: { repository: TaskRepository }) {
           <div><span className="setting-label">当前服务商</span><strong>{selected.displayName}</strong><small>固定官方地址：{selected.endpointHost}</small></div>
           <div className={selected.keySaved ? 'key-state key-state-saved' : 'key-state'}>
             {selected.keySaved ? <CheckCircle2 size={18} aria-hidden="true" /> : <KeyRound size={18} aria-hidden="true" />}
-            <span>{selected.keySaved ? '已保存加密密钥' : '尚未保存密钥'}</span>
+            <span>{selected.settingsUnreadable ? '本地设置不可读' : selected.keySaved ? '已保存加密密钥' : '尚未保存密钥'}</span>
           </div>
         </div>
 
@@ -132,10 +132,11 @@ export function AISettingsPage({ repository }: { repository: TaskRepository }) {
         </div>
 
         <div className="ai-settings-actions">
-          <button type="button" className="action-button" data-variant="primary" disabled={busy !== null} onClick={() => void save()}>{busy === 'save' ? '正在保存…' : '保存设置'}</button>
+          <button type="button" className="action-button" data-variant="primary" disabled={busy !== null || (selected.settingsUnreadable && !apiKey.trim())} onClick={() => void save()}>{busy === 'save' ? '正在保存…' : '保存设置'}</button>
           <label className="network-consent"><input type="checkbox" checked={allowTest} disabled={!sessionRemoteAIEnabled} onChange={event => setAllowTest(event.target.checked)} /> {sessionRemoteAIEnabled ? '允许本次联网测试（只发送“OK”测试文本，可能少量计费）' : '本次启动已禁用远程 AI，需重新启动后才能测试'}</label>
           <button type="button" className="action-button" disabled={!allowTest || busy !== null || !selected.keySaved || hasUnsavedChanges} onClick={() => void testConnection()}><Wifi size={15} aria-hidden="true" /> {busy === 'test' ? '测试中…' : hasUnsavedChanges ? '请先保存更改' : '测试连接'}</button>
         </div>
+        {selected.settingsUnreadable ? <div className="inline-notice ai-settings-message" role="note">这家服务商的本地设置无法读取。请输入新密钥并保存来替换原设置。</div> : null}
         {hasUnsavedChanges ? <div className="inline-notice ai-settings-message" role="note">当前输入尚未保存；连接测试只会使用保存成功后的密钥和模型。</div> : null}
         {!sessionRemoteAIEnabled ? <div className="inline-notice ai-settings-message" role="note">本次启动会话的远程 AI 硬门为“禁用”。密钥仍可本地保存，但不会被解密或发送。</div> : null}
         {message ? <div className="inline-notice ai-settings-message" role="status">{message}</div> : null}

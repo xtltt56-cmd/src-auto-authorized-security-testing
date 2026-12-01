@@ -148,6 +148,7 @@ export type AIProviderSettings = {
   model: string
   officialModel: string
   keySaved: boolean
+  settingsUnreadable?: boolean
   endpointHost: string
   manualOnly?: boolean
   pricingNote?: string

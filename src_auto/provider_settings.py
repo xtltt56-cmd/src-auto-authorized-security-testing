@@ -43,12 +43,16 @@ class ProviderSettingsStore:
             raise ValueError('provider_config_invalid')
         return value
 
-    def _provider(self, provider: str, document=None) -> Mapping[str, Any]:
+    def _provider_config(self, provider: str, document=None) -> Mapping[str, Any]:
         if provider not in OFFICIAL_MODELS:
             raise ValueError('provider_not_supported')
         config = (document or self._document())['remote_providers'].get(provider)
         if not isinstance(config, dict):
             raise ValueError('provider_config_missing')
+        return config
+
+    def _provider(self, provider: str) -> Mapping[str, Any]:
+        config = self._provider_config(provider)
         record = load_provider_settings(self.root, provider)
         return dict(config, model=record['model']) if record is not None else config
 
@@ -67,15 +71,22 @@ class ProviderSettingsStore:
 
     def public_status(self) -> Dict[str, Any]:
         document = self._document()
-        return {'providers': [self._public_provider(name, self._provider(name, document)) for name in OFFICIAL_MODELS]}
+        providers = []
+        for name, model in OFFICIAL_MODELS.items():
+            config = self._provider_config(name, document)
+            try:
+                record = load_provider_settings(self.root, name)
+            except (OSError, ValueError):
+                # The other providers remain editable, and the user can explicitly replace the damaged key.
+                unavailable = self._public_provider(name, dict(config, model=model))
+                providers.append(dict(unavailable, keySaved=False, settingsUnreadable=True))
+                continue
+            providers.append(self._public_provider(name, dict(config, model=record['model']) if record else config))
+        return {'providers': providers}
 
     def save(self, provider: str, api_key: str, model: str) -> Dict[str, Any]:
         with self._write_lock:
-            if provider not in OFFICIAL_MODELS:
-                raise ValueError('provider_not_supported')
-            config = self._document()['remote_providers'].get(provider)
-            if not isinstance(config, dict):
-                raise ValueError('provider_config_missing')
+            config = self._provider_config(provider)
             model_id = str(model or OFFICIAL_MODELS[provider]).strip()
             if not MODEL_ID.fullmatch(model_id):
                 raise ValueError('provider_model_invalid')
