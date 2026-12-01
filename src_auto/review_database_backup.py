@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+import stat
 import tempfile
 import time
 import uuid
@@ -14,11 +15,23 @@ from pathlib import Path
 _BACKUP_NAME = re.compile(r'(?:manual|pre-review)-\d{8}T\d{6}Z-[0-9a-f]{12}\.sqlite3')
 
 
+def _check_local_path(path: Path) -> None:
+    # Windows 8.3 aliases can resolve to a different spelling without crossing a link.
+    for node in (path, *path.parents):
+        try:
+            info = node.lstat()
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)):
+            raise ValueError('review_database_link_not_allowed')
+
+
 def _copy_database(source: Path, destination: Path) -> Path:
-    if source.resolve() != source or not source.is_file():
+    _check_local_path(source)
+    _check_local_path(destination.parent)
+    if not source.is_file():
         raise ValueError('review_database_not_available')
-    if destination.parent.resolve() != destination.parent:
-        raise ValueError('review_backup_directory_invalid')
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     deadline = time.monotonic() + 30

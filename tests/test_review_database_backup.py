@@ -1,14 +1,33 @@
 import sqlite3
+import stat
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from src_auto.review_database_backup import create_backup, restore_copy
 from src_auto.store import Store
 
 
 class ReviewDatabaseBackupTests(unittest.TestCase):
+    def test_backup_rejects_reparse_point_in_database_parent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / 'data' / 'src_auto.sqlite3'
+            with closing(Store(database)):
+                original = Path.lstat
+
+                def identify_fixture_junction(path):
+                    if path == database.parent:
+                        return SimpleNamespace(st_mode=stat.S_IFDIR,
+                                               st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    return original(path)
+
+                with patch.object(Path, 'lstat', identify_fixture_junction):
+                    with self.assertRaisesRegex(ValueError, 'review_database_link_not_allowed'):
+                        create_backup(database)
+
     def test_restore_creates_isolated_consistent_copy_and_keeps_live_changes(self):
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / 'data' / 'src_auto.sqlite3'
