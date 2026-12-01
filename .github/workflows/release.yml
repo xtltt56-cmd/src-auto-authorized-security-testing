@@ -57,9 +57,14 @@ jobs:
           $version = (Get-Content VERSION -Raw).Trim()
           if($version -notmatch '^\d+\.\d+\.\d+$'){ throw "Invalid VERSION: $version" }
           $tag = "v$version"
-          $existing = git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
-          if($LASTEXITCODE -eq 0 -and $existing.Trim() -ne $env:APPROVED_COMMIT){
-            throw "$tag already points to another commit; update VERSION."
+          $matchingTags = @(git tag --list $tag)
+          if($LASTEXITCODE -ne 0){ throw 'Failed to inspect local version tags.' }
+          if($matchingTags -contains $tag){
+            $existing = git rev-parse -q --verify "refs/tags/$tag^{commit}"
+            if($LASTEXITCODE -ne 0){ throw "Could not resolve existing tag $tag." }
+            if($existing.Trim() -ne $env:APPROVED_COMMIT){
+              throw "$tag already points to another commit; update VERSION."
+            }
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
