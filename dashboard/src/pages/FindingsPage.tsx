@@ -31,7 +31,8 @@ function QueueEditor({ finding, repository, onSaved }: { finding: Finding; repos
     setBusy(true)
     try {
       await repository.transitionFinding({
-        fingerprint: finding.fingerprint, expectedStatus: finding.queueStatus, status,
+        fingerprint: finding.fingerprint, expectedStatus: finding.queueStatus,
+        expectedRevision: finding.reviewRevision ?? 0, status,
         operator: operator.trim(), reason: reason.trim(),
       })
       await onSaved()
@@ -56,7 +57,7 @@ function QueueEditor({ finding, repository, onSaved }: { finding: Finding; repos
 }
 
 export function FindingsPage({ findings: initialFindings, reports: initialReports, repository, initialSelectedReportId = null, onArtifactSummary }: FindingsPageProps) {
-  const [data, setData] = useState({ findings: initialFindings, reports: initialReports })
+  const [data, setData] = useState({ findings: initialFindings, reports: initialReports, nextCursor: null as number | null })
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(Boolean(repository))
   const { findings } = data
@@ -64,14 +65,16 @@ export function FindingsPage({ findings: initialFindings, reports: initialReport
   const [index, setIndex] = useState<ReportIndex | null>(null)
   const [preview, setPreview] = useState<{ id: string; report?: ReportFile; error?: string } | null>(null)
   const [queueFilter, setQueueFilter] = useState<FindingQueueStatus | ''>('')
+  const [cursors, setCursors] = useState([0])
+  const beforeId = cursors[cursors.length - 1]
   const loadRevision = useRef(0)
   const load = useCallback(async () => {
     if (!repository) return
     const revision = ++loadRevision.current
     try {
-      const result = await repository.getArtifacts(false, queueFilter || undefined)
+      const result = await repository.getArtifacts(false, queueFilter || undefined, beforeId)
       if (revision !== loadRevision.current) return
-      setData(result)
+      setData({ ...result, nextCursor: result.nextCursor ?? null })
       if (onArtifactSummary) {
         const summary = await repository.getArtifactSummary().catch(() => ({ candidateCount: null, reportCount: null }))
         if (revision !== loadRevision.current) return
@@ -80,19 +83,25 @@ export function FindingsPage({ findings: initialFindings, reports: initialReport
       setNotice(result.warnings?.join('；') || '已读取本地历史结果；这些结果不代表本次靶场启动的扫描成绩。')
     }
     catch { if (revision === loadRevision.current) setNotice('本地结果读取失败，请检查服务和报告目录。') }
-  }, [onArtifactSummary, repository, queueFilter])
+  }, [onArtifactSummary, repository, queueFilter, beforeId])
   const refresh = async () => { setBusy(true); await load(); setBusy(false) }
-  // oxlint-disable-next-line react/set-state-in-effect -- loading data is an external repository synchronization.
-  useEffect(() => { void load().finally(() => setBusy(false)) }, [load])
+  useEffect(() => {
+    let current = true
+    void Promise.resolve().then(() => { if (current) return load() }).finally(() => { if (current) setBusy(false) })
+    return () => { current = false; loadRevision.current += 1 }
+  }, [load])
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null)
   const [selectedReportId, setSelectedReportId] = useState<string | null>(initialSelectedReportId)
   const selectedFinding = findings.find((finding) => finding.id === selectedFindingId) ?? null
   const [refreshIndex, setRefreshIndex] = useState(0)
+  const lastRefresh = useRef(0)
   const [indexError, setIndexError] = useState(false)
   useEffect(() => {
     if (!repository) return
     let current = true
-    void repository.getReportIndex(page).then(result => {
+    const refreshRequested = refreshIndex !== lastRefresh.current
+    lastRefresh.current = refreshIndex
+    void (refreshRequested ? repository.getReportIndex(page, true) : repository.getReportIndex(page)).then(result => {
       if (!current) return
       const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize))
       if (page > lastPage) { setPage(lastPage); return }
@@ -125,15 +134,28 @@ export function FindingsPage({ findings: initialFindings, reports: initialReport
         <div className="page-heading-aside"><ShieldCheck size={17} aria-hidden="true" /><span>提交动作：人工完成</span></div>
       </div>
       <div className="review-safety surface-panel"><ShieldCheck size={18} aria-hidden="true" /><div><strong>这是候选，不是结论</strong><p>证据只来自本地夹具或离线审阅快照，账号、Token、完整响应和个人信息已脱敏。</p></div></div>
-      {repository && <label>候选状态筛选 <select value={queueFilter} onChange={event => setQueueFilter(event.target.value as FindingQueueStatus | '')}>
+      {repository && <label>候选状态筛选 <select value={queueFilter} onChange={event => {
+        if (event.target.value === queueFilter) return
+        setBusy(true); setQueueFilter(event.target.value as FindingQueueStatus | ''); setCursors([0]); setSelectedFindingId(null)
+      }}>
         <option value="">全部状态</option>{Object.entries(queueLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
       <div className="finding-layout">
         <FindingList findings={findings} selectedId={selectedFindingId} onSelect={(finding) => setSelectedFindingId(finding.id)} />
         <FindingDetail finding={selectedFinding} />
       </div>
+      {repository && (cursors.length > 1 || data.nextCursor !== null) && <nav className="report-pagination" aria-label="候选分页">
+        <button className="action-button" disabled={busy || cursors.length === 1} onClick={() => {
+          setBusy(true); setSelectedFindingId(null); setCursors(current => current.slice(0, -1))
+        }}>上一页候选</button>
+        <span>第 {cursors.length} 页</span>
+        <button className="action-button" disabled={busy || data.nextCursor === null} onClick={() => {
+          const next = data.nextCursor
+          if (next !== null) { setBusy(true); setSelectedFindingId(null); setCursors(current => [...current, next]) }
+        }}>下一页候选</button>
+      </nav>}
       {selectedFinding && repository?.transitionFinding && selectedFinding.fingerprint
-        && <QueueEditor key={selectedFinding.id + ':' + selectedFinding.queueStatus} finding={selectedFinding} repository={repository} onSaved={refresh} />}
+        && <QueueEditor key={selectedFinding.id + ':' + (selectedFinding.reviewRevision ?? 0)} finding={selectedFinding} repository={repository} onSaved={refresh} />}
       <button className="action-button" disabled={busy} onClick={() => { setRefreshIndex(value => value + 1); void refresh() }}>{busy ? '正在读取…' : '刷新本地候选与报告'}</button>
       <p role="status">{notice}</p>
       <div className="report-workspace">

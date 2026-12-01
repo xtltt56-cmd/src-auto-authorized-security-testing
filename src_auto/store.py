@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from .models import InsertResult
 from .redaction import redact_data, redact_url
+from .review_database_backup import create_backup
 
 
 def utc_now() -> str:
@@ -28,9 +29,16 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            self.conn.close()
+            raise
 
     def _init_schema(self) -> None:
+        existing_findings = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='findings'"
+        ).fetchone() is not None
         self.conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS runs (
@@ -143,7 +151,7 @@ class Store:
         spend_columns = {row[1] for row in self.conn.execute("PRAGMA table_info(spend)")}
         if "run_id" not in spend_columns:
             self.conn.execute("ALTER TABLE spend ADD COLUMN run_id TEXT")
-        self._migrate_findings()
+        self._migrate_findings(backup_existing=existing_findings and str(self.path) != ':memory:')
         self.conn.execute(
             "INSERT OR IGNORE INTO finding_runs(run_id,fingerprint,first_seen,last_seen) "
             "SELECT run_id,fingerprint,first_seen,last_seen FROM findings WHERE run_id <> ''"
@@ -423,9 +431,8 @@ class Store:
 
     _SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
-    def _migrate_findings(self) -> None:
-        """Idempotently add candidate-ingestion columns to pre-v0.15 databases."""
-        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(findings)")}
+    def _migrate_findings(self, backup_existing: bool = False) -> None:
+        """Migrate candidate fields and move available review history into its own table."""
         additions = (
             ("vuln_type", "TEXT NOT NULL DEFAULT ''"),
             ("scanner", "TEXT NOT NULL DEFAULT ''"),
@@ -435,11 +442,57 @@ class Store:
             ("cwe", "TEXT NOT NULL DEFAULT ''"),
             ("cvss", "REAL"),
             ("sources_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("review_revision", "INTEGER NOT NULL DEFAULT 0"),
         )
-        for name, declaration in additions:
-            if name not in columns:
-                self.conn.execute("ALTER TABLE findings ADD COLUMN {} {}".format(name, declaration))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self.conn.execute("PRAGMA table_info(findings)")}
+            if backup_existing and "review_revision" not in columns:
+                create_backup(self.path, pre_migration=True)
+            for name, declaration in additions:
+                if name not in columns:
+                    self.conn.execute("ALTER TABLE findings ADD COLUMN {} {}".format(name, declaration))
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS finding_review_events ("
+                "fingerprint TEXT NOT NULL REFERENCES findings(fingerprint), revision INTEGER NOT NULL, "
+                "event_json TEXT NOT NULL, PRIMARY KEY(fingerprint, revision))"
+            )
+            if "review_revision" not in columns:
+                self._migrate_review_history()
+
+    def _migrate_review_history(self) -> None:
+        rows = self.conn.execute(
+            "SELECT fingerprint,triage_json FROM findings WHERE instr(triage_json, ?) > 0",
+            ('"queue',),
+        ).fetchall()
+        for row in rows:
+            try:
+                triage = json.loads(row["triage_json"])
+            except ValueError:
+                continue
+            if not isinstance(triage, dict):
+                continue
+            events = self.legacy_review_events(triage)
+            triage.pop("queue_history", None)
+            triage.pop("queue", None)
+            self.conn.executemany(
+                "INSERT INTO finding_review_events(fingerprint,revision,event_json) VALUES(?,?,?)",
+                ((row["fingerprint"], revision, json.dumps(event, ensure_ascii=False))
+                 for revision, event in enumerate(events, 1)),
+            )
+            self.conn.execute(
+                "UPDATE findings SET review_revision=?,triage_json=? WHERE fingerprint=?",
+                (len(events), json.dumps(triage, ensure_ascii=False), row["fingerprint"]),
+            )
+
+    @staticmethod
+    def legacy_review_events(triage: Dict[str, Any]) -> List[Dict[str, Any]]:
+        history = triage.get("queue_history")
+        events = [event for event in history if isinstance(event, dict)] if isinstance(history, list) else []
+        last = triage.get("queue")
+        if isinstance(last, dict) and (not events or last != events[-1]):
+            events.append(last)
+        return events
 
     @staticmethod
     def _canonical_finding_url(url: str) -> str:
@@ -534,10 +587,11 @@ class Store:
         row = self.conn.execute("SELECT id FROM findings WHERE fingerprint=?", (fingerprint,)).fetchone()
         return InsertResult(inserted, fingerprint, int(row[0]))
 
-    def update_finding_triage(self, fingerprint: str, triage: Dict[str, Any], status: str = "triaged") -> None:
+    def update_finding_triage(self, fingerprint: str, triage: Dict[str, Any]) -> None:
+        suggestions = {key: value for key, value in triage.items() if key not in ("queue", "queue_history")}
         self.conn.execute(
-            "UPDATE findings SET triage_json=?,status=?,last_seen=? WHERE fingerprint=?",
-            (json.dumps(triage, ensure_ascii=False, sort_keys=True), status, utc_now(), fingerprint),
+            "UPDATE findings SET triage_json=? WHERE fingerprint=?",
+            (json.dumps(suggestions, ensure_ascii=False, sort_keys=True), fingerprint),
         )
         self.conn.commit()
 
@@ -551,7 +605,7 @@ class Store:
     }
 
     def transition_finding_status(self, fingerprint: str, new_status: str, operator: str = "", note: str = "",
-                                  expected_status: Optional[str] = None) -> str:
+                                  expected_status: Optional[str] = None, expected_revision: Optional[int] = None) -> str:
         """Move a finding through the manual submission queue, fail-closed.
 
         Only reviewed forward steps (plus reject/reopen) are allowed. ``submitted``
@@ -561,37 +615,34 @@ class Store:
         target = str(new_status or "").strip().lower()
         if target not in self._FINDING_QUEUE:
             raise ValueError("unknown_status")
-        row = self.conn.execute(
-            "SELECT status,triage_json FROM findings WHERE fingerprint=?", (fingerprint,)
-        ).fetchone()
-        if row is None:
-            raise ValueError("finding_not_found")
-        current = str(row["status"])
-        if expected_status is not None and expected_status != current:
-            raise ValueError("finding_status_changed")
-        if target not in self._FINDING_QUEUE.get(current, set()):
-            raise ValueError("invalid_transition")
         actor = str(operator or "").strip()
-        if target == "submitted" and not actor:
-            raise ValueError("operator_required")
-        triage = json.loads(row["triage_json"] or "{}")
-        triage["queue"] = {
-            "from": current,
-            "to": target,
-            "operator": actor,
-            "note": redact_data(str(note or ""), 300),
-            "at": utc_now(),
-        }
-        history = triage.get("queue_history")
-        triage["queue_history"] = (history[-23:] if isinstance(history, list) else []) + [triage["queue"]]
-        cursor = self.conn.execute(
-            "UPDATE findings SET status=?,triage_json=?,last_seen=? WHERE fingerprint=? AND status=?",
-            (target, json.dumps(redact_data(triage), ensure_ascii=False, sort_keys=True), utc_now(), fingerprint, current),
-        )
-        if cursor.rowcount != 1:
-            self.conn.rollback()
-            raise ValueError("finding_status_changed")
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT status,review_revision FROM findings WHERE fingerprint=?", (fingerprint,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("finding_not_found")
+            current, revision = row["status"], row["review_revision"]
+            if ((expected_status is not None and expected_status != current)
+                    or (expected_revision is not None and expected_revision != revision)):
+                raise ValueError("finding_status_changed")
+            if target not in self._FINDING_QUEUE.get(current, set()):
+                raise ValueError("invalid_transition")
+            if target == "submitted" and not actor:
+                raise ValueError("operator_required")
+            event = {
+                "from": current, "to": target, "operator": redact_data(actor, 80),
+                "note": redact_data(str(note or ""), 300), "at": utc_now(),
+            }
+            self.conn.execute(
+                "UPDATE findings SET status=?,review_revision=? WHERE fingerprint=?",
+                (target, revision + 1, fingerprint),
+            )
+            self.conn.execute(
+                "INSERT INTO finding_review_events(fingerprint,revision,event_json) VALUES(?,?,?)",
+                (fingerprint, revision + 1, json.dumps(event, ensure_ascii=False, sort_keys=True)),
+            )
         return target
 
     def list_findings(self, run_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -603,12 +654,27 @@ class Store:
             ).fetchall()
         else:
             rows = self.conn.execute("SELECT * FROM findings ORDER BY id").fetchall()
+        events = self.conn.execute(
+            "SELECT e.fingerprint,e.revision,e.event_json FROM finding_review_events e "
+            + ("JOIN finding_runs fr ON fr.fingerprint=e.fingerprint WHERE fr.run_id=? " if run_id else "")
+            + "ORDER BY e.fingerprint,e.revision",
+            (run_id,) if run_id else (),
+        )
+        history = {}
+        revisions = {row["fingerprint"]: row["review_revision"] for row in rows}
+        for event in events:
+            if event["revision"] <= revisions.get(event["fingerprint"], 0):
+                history.setdefault(event["fingerprint"], []).append(json.loads(event["event_json"]))
         result = []
         for row in rows:
             item = dict(row)
             if run_id:
                 item["run_id"] = run_id
             item["triage"] = json.loads(item.pop("triage_json"))
+            audit = history.get(item["fingerprint"])
+            if audit:
+                item["triage"]["queue"] = audit[-1]
+                item["triage"]["queue_history"] = audit
             result.append(item)
         return result
 

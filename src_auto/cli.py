@@ -2,6 +2,7 @@ import argparse
 import hmac
 import json
 import os
+import sqlite3
 import sys
 import time
 import uuid
@@ -23,6 +24,7 @@ from .live_plan import LivePlanError, validate_live_plan
 from .local_application import LocalReadOnlyPlan
 from .pipeline import PipelineRunner
 from .reporting import ButianReportGenerator
+from .review_database_backup import create_backup, restore_copy
 from .remote_ai import (
     DeepSeekProvider,
     OpenAIProvider,
@@ -33,7 +35,7 @@ from .remote_ai import (
     remote_session_consent_enabled,
 )
 from .runtime_policy import RuntimePolicy
-from .provider_credentials import load_saved_provider_key
+from .provider_credentials import OFFICIAL_ENDPOINTS, load_provider_settings, load_saved_provider_key
 from .target_review import review_target_selection
 from .local_labs import LocalLabManager, load_lab_specs
 from .nuclei_runner import NucleiDockerRunner
@@ -178,6 +180,11 @@ def _remote_config(provider: str) -> Dict[str, Any]:
     if not isinstance(configs, dict) or not isinstance(configs.get(name), dict):
         raise ValueError("remote_provider_not_configured")
     config = dict(configs[name])
+    if name in OFFICIAL_ENDPOINTS and config.get("endpoint") != OFFICIAL_ENDPOINTS[name]:
+        raise ValueError("provider_endpoint_not_allowed")
+    record = load_provider_settings(PROJECT_ROOT, name)
+    if record is not None:
+        config["model"] = record["model"]
     config["provider"] = name
     return config
 
@@ -204,7 +211,9 @@ def _remote_provider(
         "consent_env": str(config.get("consent_env", "")),
         "allow_remote_llm": bool(runtime.allow_remote_llm and not runtime.local_llm_only),
         "urlopen_fn": urlopen_fn,
-        "key_loader": lambda: load_saved_provider_key(PROJECT_ROOT, provider, str(config.get('endpoint', ''))),
+        "key_loader": lambda: load_saved_provider_key(
+            PROJECT_ROOT, provider, str(config.get('endpoint', '')), expected_model=str(config.get('model', ''))
+        ),
     }
     if provider == "deepseek":
         return DeepSeekProvider(**common)
@@ -389,7 +398,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     finding_transition.add_argument("--operator", default="")
     finding_transition.add_argument("--note", default="")
+    finding_transition.add_argument("--expected-revision", type=int)
     sub.add_parser("reports", help="查看已生成的报告")
+    sub.add_parser("review-db-backup", help="将本机复核数据库一致性备份到 data/backups")
+    restore_db = sub.add_parser("review-db-restore-copy", help="将备份恢复为独立副本")
+    restore_db.add_argument("--backup-name", required=True, help="data/backups 中的备份文件名")
     stop = sub.add_parser("stop", help="请求人工停止")
     stop.add_argument("--run-id")
     resume = sub.add_parser("resume", help="恢复已停止的本地运行")
@@ -527,6 +540,14 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     _OUTPUT_MODE = _resolve_output_mode(args)
     _CURRENT_COMMAND = str(args.command)
+    if args.command in ("review-db-backup", "review-db-restore-copy"):
+        try:
+            path = create_backup(DB_PATH) if args.command == "review-db-backup" else restore_copy(DB_PATH, args.backup_name)
+        except (OSError, sqlite3.Error, ValueError):
+            _json({"status": "error", "reason": "review_database_snapshot_failed", "network_contact": False})
+            return 1
+        _json({"status": "ok", "snapshot": path.relative_to(PROJECT_ROOT).as_posix(), "network_contact": False})
+        return 0
     store = Store(DB_PATH)
     try:
         if args.command in ("local-app-review", "local-app-run"):
@@ -591,7 +612,8 @@ def main(argv=None) -> int:
         if args.command == "finding-transition":
             try:
                 target = store.transition_finding_status(
-                    args.fingerprint, args.status, operator=args.operator, note=args.note
+                    args.fingerprint, args.status, operator=args.operator, note=args.note,
+                    expected_revision=args.expected_revision,
                 )
             except ValueError as exc:
                 _json({"status": "error", "reason": str(exc)})

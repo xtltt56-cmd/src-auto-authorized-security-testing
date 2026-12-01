@@ -21,6 +21,10 @@ const eventFor = (task: TaskSummary, id: number, level: TaskEvent['level'], stag
   redacted: true,
 })
 
+export type OfflineDefenseAsset = { assetId: string; domain: string; authorizationSource: string; confirmedOwned: boolean; revision: number }
+export type OfflineDefenseCatalog = { assets: OfflineDefenseAsset[]; logs: { name: string; sizeBytes: number }[] }
+export type OfflineDefenseReport = { reportId: string; eventCount: number; skippedCount: number; omittedCount: number; truncated: boolean }
+
 export interface TaskRepository {
   previewBusiness?(value: BusinessExecutionDraft): Promise<BusinessExecutionApproval>
   startBusiness?(value: { approvalId: string; confirmStart: true }): Promise<{ accepted: boolean; id: string }>
@@ -46,12 +50,13 @@ export interface TaskRepository {
   listDrafts(): Promise<TargetDraftResult[]>
   saveDraft(draft: TargetDraft): Promise<TargetDraftResult>
   reviewTargets(): Promise<ReviewEntry[]>
-  getArtifacts(includeReports?: boolean, queue?: FindingQueueStatus): Promise<Pick<DashboardSnapshot, 'findings' | 'reports'> & { warnings?: string[] }>
-  transitionFinding?(value: { fingerprint: string; expectedStatus: FindingQueueStatus; status: FindingQueueStatus; operator: string; reason: string }): Promise<{ status: FindingQueueStatus }>
-  registerDefenseAsset?(value: { asset_id: string; domain: string; authorization_source: string; confirmed_owned: boolean }): Promise<{ assetId: string; confirmedOwned: boolean }>
-  createDefenseReport?(value: { assetId: string; logName: string }): Promise<{ reportId: string; eventCount: number; truncated: boolean }>
+  getArtifacts(includeReports?: boolean, queue?: FindingQueueStatus, beforeId?: number): Promise<Pick<DashboardSnapshot, 'findings' | 'reports'> & { warnings?: string[]; nextCursor?: number | null }>
+  transitionFinding?(value: { fingerprint: string; expectedStatus: FindingQueueStatus; expectedRevision: number; status: FindingQueueStatus; operator: string; reason: string }): Promise<{ status: FindingQueueStatus }>
+  getDefenseCatalog?(): Promise<OfflineDefenseCatalog>
+  registerDefenseAsset?(value: { asset_id: string; domain: string; authorization_source: string; confirmed_owned: boolean; expectedRevision?: number }): Promise<OfflineDefenseAsset>
+  createDefenseReport?(value: { assetId: string; logName: string }): Promise<OfflineDefenseReport>
   getArtifactSummary(): Promise<ArtifactSummary>
-  getReportIndex(page: number): Promise<ReportIndex>
+  getReportIndex(page: number, refresh?: boolean): Promise<ReportIndex>
   previewReport(reportId: string): Promise<ReportFile>
   getImageDependencies?(): Promise<{ state: string; missing: string[] }>
   downloadReport(reportId: string): Promise<ReportFile>
@@ -336,17 +341,19 @@ export const createLoopbackRepository = (baseUrl = '/api', fetchImpl: FetchLike 
     async listDrafts() { return (await request<{ drafts: TargetDraftResult[] }>('/drafts')).drafts },
     saveDraft: (draft) => request<TargetDraftResult>('/drafts', { method: 'POST', body: JSON.stringify(draft) }),
     async reviewTargets() { return (await request<{ entries: ReviewEntry[] }>('/review')).entries },
-    getArtifacts: (includeReports = true, queue) => {
+    getArtifacts: (includeReports = true, queue, beforeId) => {
       const query = new URLSearchParams()
       if (!includeReports) query.set('reports', '0')
       if (queue) query.set('queue', queue)
+      if (beforeId !== undefined) query.set('before', String(beforeId))
       return request('/artifacts' + (query.toString() ? '?' + query.toString() : ''))
     },
     transitionFinding: value => request('/findings/transition', { method: 'POST', body: JSON.stringify(value) }),
+    getDefenseCatalog: () => request('/defense/catalog'),
     registerDefenseAsset: value => request('/defense/register', { method: 'POST', body: JSON.stringify(value) }),
     createDefenseReport: value => request('/defense/report', { method: 'POST', body: JSON.stringify(value) }),
     getArtifactSummary: () => request('/artifacts/summary'),
-    getReportIndex: (page) => request('/reports?page=' + String(page)),
+    getReportIndex: (page, refresh) => request('/reports?page=' + String(page) + (refresh ? '&refresh=1' : '')),
     previewReport: (reportId) => request('/reports/' + encodeURIComponent(reportId) + '?view=preview'),
     getImageDependencies: () => request('/dependencies/docker/images'),
     downloadReport: (reportId) => request(`/reports/${encodeURIComponent(reportId)}`),

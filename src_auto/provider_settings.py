@@ -1,20 +1,21 @@
 """Loopback-only provider settings and explicit minimal connection probes."""
 
 import json
-import os
-import re
 import socket
 import threading
 from pathlib import Path
 from typing import Any, Dict, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from .provider_credentials import (
     OFFICIAL_ENDPOINTS,
+    MODEL_ID,
+    NoProviderRedirect,
+    load_provider_settings,
     load_saved_provider_key,
-    save_provider_key,
+    save_provider_settings,
     saved_provider_key_exists,
 )
 
@@ -23,14 +24,8 @@ OFFICIAL_MODELS = {
     'zhipu': 'glm-5.3-flash',
     'openrouter': 'openrouter/free',
 }
-_MODEL_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{1,159}$')
 PROVIDER_TEST_TIMEOUT = 15
 _MAX_TEST_RESPONSE = 256 * 1024
-
-
-class _NoProviderRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 class ProviderSettingsStore:
@@ -38,7 +33,7 @@ class ProviderSettingsStore:
         self.root = Path(project_root).resolve()
         self.path = (self.root / 'config' / 'models.yaml').resolve()
         self.path.relative_to(self.root)
-        self.opener = opener or build_opener(_NoProviderRedirect()).open
+        self.opener = opener or build_opener(NoProviderRedirect()).open
         self._write_lock = threading.Lock()
         self._probe_lock = threading.Lock()
 
@@ -54,7 +49,8 @@ class ProviderSettingsStore:
         config = (document or self._document())['remote_providers'].get(provider)
         if not isinstance(config, dict):
             raise ValueError('provider_config_missing')
-        return config
+        record = load_provider_settings(self.root, provider)
+        return dict(config, model=record['model']) if record is not None else config
 
     def _public_provider(self, provider: str, config: Mapping[str, Any]) -> Dict[str, Any]:
         endpoint = OFFICIAL_ENDPOINTS[provider]
@@ -75,29 +71,27 @@ class ProviderSettingsStore:
 
     def save(self, provider: str, api_key: str, model: str) -> Dict[str, Any]:
         with self._write_lock:
-            document = self._document()
-            config = self._provider(provider, document)
+            if provider not in OFFICIAL_MODELS:
+                raise ValueError('provider_not_supported')
+            config = self._document()['remote_providers'].get(provider)
+            if not isinstance(config, dict):
+                raise ValueError('provider_config_missing')
             model_id = str(model or OFFICIAL_MODELS[provider]).strip()
-            if not _MODEL_ID.fullmatch(model_id):
+            if not MODEL_ID.fullmatch(model_id):
                 raise ValueError('provider_model_invalid')
-            api_key = str(api_key or '').strip()
-            if api_key:
-                save_provider_key(self.root, provider, api_key)
-            config['model'] = model_id
-            config['endpoint'] = OFFICIAL_ENDPOINTS[provider]
-            temporary = self.path.with_suffix(self.path.suffix + '.tmp')
-            temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-            os.replace(str(temporary), str(self.path))
-            return self._public_provider(provider, config)
+            save_provider_settings(self.root, provider, api_key, model_id)
+            return self._public_provider(provider, dict(config, model=model_id))
 
     def test_connection(self, provider: str) -> Dict[str, Any]:
         config = self._provider(provider)
         endpoint = OFFICIAL_ENDPOINTS[provider]
-        key = load_saved_provider_key(self.root, provider, endpoint)
+        model = str(config.get('model') or OFFICIAL_MODELS[provider])
+        key = load_saved_provider_key(self.root, provider, endpoint, expected_model=model)
         if not key:
-            return {'ok': False, 'code': 'provider_key_missing'}
+            return {'ok': False, 'code': 'provider_key_unavailable' if saved_provider_key_exists(self.root, provider)
+                    else 'provider_key_missing'}
         payload = {
-            'model': str(config.get('model') or OFFICIAL_MODELS[provider]),
+            'model': model,
             'messages': [{'role': 'user', 'content': 'Reply with OK only.'}],
             'max_tokens': 2048 if provider == 'zhipu' else 32,
             'stream': False,

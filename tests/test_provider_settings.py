@@ -1,6 +1,7 @@
 import json
 import unittest
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 from src_auto.provider_credentials import load_saved_provider_key, OFFICIAL_ENDPOINTS
 from src_auto.provider_settings import ProviderSettingsStore
@@ -9,6 +10,30 @@ from tests.test_openrouter_secret import PROJECT_ROOT, _ps_quote, _run_powershel
 
 
 class ProviderSettingsTests(unittest.TestCase):
+    def test_failed_atomic_save_preserves_previous_key_and_model(self):
+        parent = PROJECT_ROOT / 'validation'
+        with tempfile.TemporaryDirectory(dir=str(parent)) as temporary:
+            root = Path(temporary)
+            (root / 'config').mkdir()
+            (root / 'config' / 'models.yaml').write_text(json.dumps({'remote_providers': {
+                'deepseek': {'model': 'fixture-old', 'endpoint': OFFICIAL_ENDPOINTS['deepseek']},
+            }}), encoding='utf-8')
+            store = ProviderSettingsStore(root)
+            store.save('deepseek', 'synthetic-old-key', 'fixture-old')
+            from src_auto import provider_credentials
+            replace = provider_credentials.os.replace
+
+            def fail_on_settings(source, destination):
+                if str(destination).endswith(('_settings.json', 'models.yaml')):
+                    raise PermissionError('fixture file is locked')
+                return replace(source, destination)
+
+            with patch.object(provider_credentials.os, 'replace', side_effect=fail_on_settings):
+                with self.assertRaises(PermissionError):
+                    store.save('deepseek', 'synthetic-new-key', 'fixture-new')
+            self.assertEqual(store._provider('deepseek')['model'], 'fixture-old')
+            self.assertEqual(load_saved_provider_key(root, 'deepseek', OFFICIAL_ENDPOINTS['deepseek']), 'synthetic-old-key')
+
     def test_settings_probe_caps_response_without_echoing_body(self):
         import io
         from unittest.mock import patch

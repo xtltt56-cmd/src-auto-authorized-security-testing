@@ -87,6 +87,30 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertEqual(self.workspace.artifact_summary(), {'candidateCount': 1, 'reportCount': 1})
 
+    def test_candidate_cursor_reaches_old_rows_when_new_rows_arrive(self):
+        store = Store(self.root / 'data' / 'src_auto.sqlite3')
+        try:
+            for index in range(101):
+                store.insert_finding({'title': 'fixture %s' % index})
+            first = self.workspace.artifacts(False, 'candidate', before_id=0)
+            store.insert_finding({'title': 'new fixture'})
+            second = self.workspace.artifacts(False, 'candidate', before_id=first['nextCursor'])
+            last = self.workspace.artifacts(False, 'candidate', before_id=second['nextCursor'])
+        finally:
+            store.close()
+        ids = [int(row['id']) for page in (first, second, last) for row in page['findings']]
+        self.assertEqual(ids, list(range(101, 0, -1)))
+        self.assertIsNone(last['nextCursor'])
+
+    def test_report_inventory_is_reused_and_explicit_refresh_finds_new_file(self):
+        reports = self.root / 'reports'
+        reports.mkdir()
+        (reports / 'old.md').write_text('old', encoding='utf-8')
+        self.assertEqual(self.workspace.report_index(1)['total'], 1)
+        (reports / 'new.md').write_text('new', encoding='utf-8')
+        self.assertEqual(self.workspace.artifact_summary()['reportCount'], 1)
+        self.assertEqual(self.workspace.report_index(1, refresh=True)['total'], 2)
+
     def test_review_rejects_path_traversal(self):
         with self.assertRaises(ValueError): self.workspace.review_targets('../')
 

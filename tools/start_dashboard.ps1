@@ -122,7 +122,8 @@ function Test-DashboardApiCompatible([object]$Health) {
     if(-not $Health -or -not $Health.PSObject.Properties['serviceApiVersion'] -or -not $Health.PSObject.Properties['capabilities']){ return $false }
     return $Health.serviceApiVersion -eq 3 -and $Health.capabilities -is [array] -and
         $Health.capabilities -contains 'business-preparation-v1' -and $Health.capabilities -contains 'business-execution-v1' -and
-        $Health.capabilities -contains 'report-archive-v1' -and $Health.capabilities -contains 'defense-workspace-v1'
+        $Health.capabilities -contains 'report-archive-v1' -and $Health.capabilities -contains 'defense-workspace-v1' -and
+        $Health.capabilities -contains 'review-integrity-v1'
 }
 
 function Test-DashboardHasActiveWork([object]$Health) {
@@ -152,7 +153,23 @@ function Get-VerifiedDashboardApiProcessId([object]$Health){
     return $candidateId
 }
 
+if(Get-DashboardLoopbackListener -Port $Port){
+    try {
+        $existingWeb = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+        if($existingWeb.service -ne 'src-auto-dashboard-web' -or [int]$existingWeb.apiPort -ne $ApiPort){
+            throw 'Web port is occupied by a different service.'
+        }
+        $null = Get-VerifiedDashboardProcessId -Port $Port -ModuleName 'src_auto.dashboard_web' -Health $existingWeb
+    } catch {
+        Write-Host "Dashboard 网页端口 $Port 已被其他服务占用。请指定可用端口。" -ForegroundColor Red
+        exit 9
+    }
+}
 $existingApiHealth = Get-DashboardApiHealth
+if(-not $existingApiHealth -and (Get-DashboardLoopbackListener -Port $ApiPort)){
+    Write-Host "Dashboard API 端口 $ApiPort 已被其他服务占用。请指定可用端口。" -ForegroundColor Red
+    exit 7
+}
 if($existingApiHealth){
     $null = Get-VerifiedDashboardProcessId -Port $ApiPort -ModuleName 'src_auto.dashboard_server' -Health $existingApiHealth
     $consentProperty = $existingApiHealth.PSObject.Properties['remoteAiSessionEnabled']

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from .ai import OllamaProvider
 from .config import load_mapping
-from .provider_credentials import OFFICIAL_ENDPOINTS, load_saved_provider_key
+from .provider_credentials import OFFICIAL_ENDPOINTS, load_provider_settings, load_saved_provider_key
 from .remote_ai import DeepSeekProvider, ZhipuProvider, OpenRouterProvider
 from .agent_contracts import ACTIONS
 from .agent_actions import NoRedirect
@@ -117,9 +117,11 @@ def configured_model(root, provider_name, remote_session_enabled=False, allow_cl
     endpoint = config["endpoint"]
     if endpoint != OFFICIAL_ENDPOINTS[provider_name]:
         raise ValueError("provider_endpoint_not_allowed")
-    provider = classes[provider_name](endpoint=endpoint, model=config["model"], key_env=config["key_env"],
+    record = load_provider_settings(root, provider_name)
+    model = record["model"] if record is not None else config["model"]
+    provider = classes[provider_name](endpoint=endpoint, model=model, key_env=config["key_env"],
         enabled=bool(config.get("enabled", False)), manual_only=True, allow_remote_llm=True,
         consent_env=config.get("consent_env", ""), timeout_seconds=min(90, int(config.get("timeout_seconds", 60))),
         urlopen_fn=build_opener(NoRedirect()).open,
-        key_loader=lambda: load_saved_provider_key(root, provider_name, endpoint))
+        key_loader=lambda: load_saved_provider_key(root, provider_name, endpoint, expected_model=model))
     return AgentModel(provider, local=False)

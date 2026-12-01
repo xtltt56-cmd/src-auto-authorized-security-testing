@@ -182,13 +182,26 @@ if($forbidden.Count -gt 0){
 
 $secretPattern = 'sk-or-v1-[A-Za-z0-9_-]{24,}|sk-[0-9A-Fa-f]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
 $secretHits = @()
-Get-ChildItem -LiteralPath $stagingRoot -Recurse -File | Where-Object { $_.Length -le 10MB } | ForEach-Object {
+$scanBuffer = New-Object 'char[]' 32768
+Get-ChildItem -LiteralPath $stagingRoot -Recurse -File | ForEach-Object {
+    $relative = $_.FullName.Substring($stagingRoot.Length).TrimStart('\')
+    $reader = $null
     try {
-        if(Select-String -LiteralPath $_.FullName -Pattern $secretPattern -Quiet -ErrorAction Stop){
-            $secretHits += $_.FullName.Substring($stagingRoot.Length).TrimStart('\')
+        $reader = [IO.StreamReader]::new($_.FullName, [Text.Encoding]::UTF8, $true)
+        $tail = ''
+        while(($count = $reader.Read($scanBuffer, 0, $scanBuffer.Length)) -gt 0){
+            $block = $tail + [string]::new($scanBuffer, 0, $count)
+            if($block -match $secretPattern){
+                $secretHits += $relative
+                break
+            }
+            # Preserve enough preceding text to check credential prefixes split across blocks.
+            $tail = $block.Substring([Math]::Max(0, $block.Length - 512))
         }
     } catch {
-        throw "无法检查分发文件中的敏感凭据：$($_.TargetObject)"
+        throw "无法检查分发文件中的敏感凭据：$relative"
+    } finally {
+        if($null -ne $reader){ $reader.Dispose() }
     }
 }
 if($secretHits.Count -gt 0){

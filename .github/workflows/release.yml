@@ -13,7 +13,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: src-auto-release
@@ -23,11 +23,15 @@ jobs:
   release:
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout release source
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -145,13 +149,57 @@ jobs:
           path: artifacts/release/*
           if-no-files-found: error
 
+  publish:
+    if: inputs.publish
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout approved source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the exact reviewed artifact from this run
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-candidate-${{ needs.release.outputs.tag }}
+          path: artifacts/release
+
+      - name: Check downloaded asset and source identity
+        shell: pwsh
+        env:
+          APPROVED_COMMIT: ${{ inputs.approved_commit }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if((git rev-parse HEAD).Trim() -ne $env:APPROVED_COMMIT -or $env:GITHUB_SHA -ne $env:APPROVED_COMMIT){
+            throw 'Publish job is not on the approved commit.'
+          }
+          $manifest = Get-Content -LiteralPath artifacts/release/release-manifest.json -Raw | ConvertFrom-Json
+          if($manifest.commit -ne $env:APPROVED_COMMIT -or $manifest.tag -ne $env:RELEASE_TAG -or
+             $manifest.version -ne $env:RELEASE_VERSION -or (Get-Content VERSION -Raw).Trim() -ne $env:RELEASE_VERSION){
+            throw 'Downloaded artifact does not match the approved commit and version.'
+          }
+          $expected = @(Get-Content -LiteralPath artifacts/release/SHA256SUMS.txt)
+          $archives = @('SRC-Auto-Windows-x64.zip', "SRC-Auto-Windows-x64-v$env:RELEASE_VERSION.zip")
+          foreach($name in $archives){
+            $hash = (Get-FileHash -LiteralPath (Join-Path artifacts/release $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($expected -notcontains "$hash  $name"){ throw "Invalid SHA-256 for $name." }
+          }
+
       - name: Create version tag when approved
-        if: inputs.publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = '${{ steps.version.outputs.tag }}'
+          $tag = '${{ needs.release.outputs.tag }}'
+          gh auth setup-git --hostname github.com
+          if($LASTEXITCODE -ne 0){ throw 'Could not configure GitHub authentication for the publish job.' }
           git fetch --tags origin
           if($LASTEXITCODE -ne 0){ throw 'Failed to verify remote tags.' }
           $existing = git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
@@ -166,15 +214,14 @@ jobs:
           }
 
       - name: Publish GitHub Release
-        if: inputs.publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = '${{ steps.version.outputs.tag }}'
+          $tag = '${{ needs.release.outputs.tag }}'
           $assets = @(
             'artifacts/release/SRC-Auto-Windows-x64.zip',
-            'artifacts/release/SRC-Auto-Windows-x64-v${{ steps.version.outputs.version }}.zip',
+            'artifacts/release/SRC-Auto-Windows-x64-v${{ needs.release.outputs.version }}.zip',
             'artifacts/release/SHA256SUMS.txt',
             'artifacts/release/release-manifest.json'
           )

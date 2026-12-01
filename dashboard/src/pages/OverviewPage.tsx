@@ -1,4 +1,5 @@
 import { ArrowRight, FileSearch, LockKeyhole, PlayCircle, ShieldCheck, TestTube2 } from 'lucide-react'
+import { useState } from 'react'
 import type { ArtifactSummary, DashboardSnapshot } from '../lib/types'
 import type { NavKey } from '../components/AppShell'
 import { MetricStrip } from '../components/MetricStrip'
@@ -13,6 +14,24 @@ type OverviewPageProps = {
 }
 
 export function OverviewPage({ snapshot, onNavigate, onOpenTask, artifactSummary }: OverviewPageProps) {
+  const [diagnosticMessage, setDiagnosticMessage] = useState('')
+  const serviceConnected = snapshot.source === 'loopback'
+  async function copyDiagnostics() {
+    const version = /^\d+\.\d+\.\d+$/.test(snapshot.platformVersion ?? '') ? snapshot.platformVersion : '未知'
+    const engine = !serviceConnected ? '未知' : snapshot.dependency?.dockerReady ? '已就绪' : '未就绪'
+    const diagnostic = [
+      'SRC-Auto 本机诊断',
+      '应用版本 ' + version,
+      '本地服务 ' + (serviceConnected ? '已连接' : '无法确认'),
+      'Docker 引擎 ' + engine,
+      '候选统计 ' + (artifactSummary?.candidateCount ?? '不可读'),
+      '报告统计 ' + (artifactSummary?.reportCount ?? '不可读'),
+    ].join('\n')
+    try {
+      await navigator.clipboard.writeText(diagnostic)
+      setDiagnosticMessage('诊断摘要已复制。')
+    } catch { setDiagnosticMessage('浏览器未能写入剪贴板。') }
+  }
   const activeTask = snapshot.source === 'safe-placeholder'
     ? null
     : snapshot.tasks.find((task) => task.state === 'running' || task.state === 'paused') ?? snapshot.tasks[0]
@@ -52,10 +71,15 @@ export function OverviewPage({ snapshot, onNavigate, onOpenTask, artifactSummary
           : '本地靶场及容器工具需要 Docker，可到靶场页查看准备步骤。'}</p>
         <p>远程模型需要保存供应商密钥，并在本次启动时允许使用云端。</p>
         <div className="inline-actions">
+          <button className="action-button" onClick={() => onNavigate('findings')}>查看候选与报告</button>
           <button className="action-button" onClick={() => onNavigate('defense')}>打开离线防护</button>
           <button className="action-button" onClick={() => onNavigate('settings')}>打开模型设置</button>
         </div>
       </section>}
+      <div className="inline-actions">
+        <button className="action-button" onClick={() => void copyDiagnostics()}>复制脱敏诊断</button>
+        {diagnosticMessage && <span role="status">{diagnosticMessage}</span>}
+      </div>
 
       <section className="quick-start" aria-labelledby="quick-start-title">
         <div className="section-heading">

@@ -105,7 +105,7 @@ class PipelineRunner:
                 elif stage == "triage":
                     for finding in self.store.list_findings(run_id):
                         triage = self.ai_triage.classify(finding)
-                        self.store.update_finding_triage(finding["fingerprint"], triage, "triaged")
+                        self.store.update_finding_triage(finding["fingerprint"], triage)
                 elif stage == "evidence":
                     for finding in self.store.list_findings(run_id):
                         EvidencePackager(self.root, self.store).package(run_id, finding)

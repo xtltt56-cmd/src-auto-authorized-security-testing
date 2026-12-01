@@ -83,6 +83,7 @@ export type Finding = {
   prerequisites: string[]
   impact: string
   queueStatus?: FindingQueueStatus
+  reviewRevision?: number
   queueActions?: FindingQueueStatus[]
   lastReview?: { operator: string; note: string; at: string; from: string; to: string } | null
   vulnType?: string

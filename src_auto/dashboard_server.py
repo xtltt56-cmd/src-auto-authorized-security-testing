@@ -242,7 +242,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "service": "src-auto-dashboard-api",
                 "serviceApiVersion": 3,
-                "capabilities": ['business-preparation-v1', 'business-execution-v1', 'report-archive-v1', 'defense-workspace-v1'],
+                "capabilities": ['business-preparation-v1', 'business-execution-v1', 'report-archive-v1',
+                                 'defense-workspace-v1', 'review-integrity-v1'],
                 "pythonVersion": '.'.join(str(x) for x in sys.version_info[:3]),
                 "loopbackOnly": True,
                 "processId": os.getpid(),
@@ -302,7 +303,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     if len(queue) != 1 or (queue[0] and queue[0] not in {'candidate', 'triaged', 'confirmed', 'submission_ready', 'submitted', 'rejected'}):
                         self._error(400, 'candidate_filter_invalid', '候选筛选状态无效')
                         return
-                    payload = workspace.artifacts(include_reports=criteria.get('reports') != ['0'], queue_status=queue[0])
+                    before = criteria.get('before')
+                    if before is not None and (len(before) != 1 or not re.fullmatch(r'[0-9]{1,16}', before[0])
+                                               or int(before[0]) > 2**53 - 1):
+                        self._error(400, 'candidate_cursor_invalid', '候选分页位置无效')
+                        return
+                    payload = workspace.artifacts(include_reports=criteria.get('reports') != ['0'], queue_status=queue[0],
+                                                  before_id=int(before[0]) if before is not None else None)
                 self._write_json(200, payload)
             except (OSError, ValueError, TypeError):
                 self._error(503, 'workspace_unavailable', '本地数据暂时无法读取，请检查项目目录')
@@ -314,18 +321,26 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError):
                 self._error(503, 'artifact_summary_unavailable', '本地候选统计暂时无法读取')
             return
+        if self.path == '/api/defense/catalog':
+            if not self._authorized(): return
+            try:
+                self._write_json(200, self.server.defense.catalog())
+            except (OSError, ValueError):
+                self._error(503, 'local_review_unavailable', '本机防护资产或日志列表暂时不可读')
+            return
         if self.path == '/api/dependencies/docker/images':
             if not self._authorized(): return
             self._write_json(200, self.server.service.image_dependencies())
             return
         if route.path == '/api/reports':
             if not self._authorized(): return
-            page = parse_qs(route.query, keep_blank_values=True).get('page', ['1'])
+            criteria = parse_qs(route.query, keep_blank_values=True)
+            page = criteria.get('page', ['1'])
             if len(page) != 1 or not re.fullmatch(r'[1-9][0-9]{0,5}', page[0]) or int(page[0]) > 100000:
                 self._error(400, 'report_page_invalid', '报告页码无效')
                 return
             try:
-                self._write_json(200, self.server.workspace.report_index(int(page[0])))
+                self._write_json(200, self.server.workspace.report_index(int(page[0]), refresh=criteria.get('refresh') == ['1']))
             except (OSError, ValueError):
                 self._error(503, 'report_inventory_unavailable', '报告目录暂时无法读取')
             return
@@ -536,9 +551,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._error(404, 'defense_file_missing', '未找到该资产记录或项目日志文件')
             except ValueError as exc:
                 known = {'finding_not_found', 'finding_status_changed', 'invalid_transition',
-                         'defense_log_no_records', 'defense_file_invalid', 'defense_log_name_invalid'}
+                         'defense_log_no_records', 'defense_file_invalid', 'defense_log_name_invalid', 'defense_asset_changed'}
                 code = str(exc) if str(exc) in known else 'local_review_invalid'
-                self._error(409 if code == 'finding_status_changed' else 400, code, '请核对当前状态、资产登记或项目日志文件')
+                self._error(409 if code in {'finding_status_changed', 'defense_asset_changed'} else 400, code,
+                            '请核对当前状态、资产登记或项目日志文件')
             except (OSError, sqlite3.Error):
                 self._error(503, 'local_review_unavailable', '本机审阅数据暂时不可读取或保存')
             return

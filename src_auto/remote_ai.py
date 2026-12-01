@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener
+
+from .provider_credentials import NoProviderRedirect
 
 from .ai import _redact, sanitize_finding
 
@@ -193,7 +195,7 @@ class _RemoteProvider:
         self.manual_only = bool(manual_only)
         self.allow_remote_llm = bool(allow_remote_llm)
         self.consent_env = str(consent_env or "").strip()
-        self.urlopen_fn = urlopen_fn or urlopen
+        self.urlopen_fn = urlopen_fn or build_opener(NoProviderRedirect()).open
         self.key_loader = key_loader
 
     def _key(self) -> str:
@@ -241,6 +243,7 @@ class _RemoteProvider:
                 if len(body) > 262144:
                     raise RemoteProviderError('remote_response_too_large')
         except HTTPError as exc:
+            exc.close()
             raise RemoteProviderError("remote_http_{}".format(getattr(exc, "code", "error")))
         except (OSError, URLError):
             raise RemoteProviderError("remote_request_failed")

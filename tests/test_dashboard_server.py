@@ -390,6 +390,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["service"], "src-auto-dashboard-api")
         self.assertEqual(payload['serviceApiVersion'], 3)
         self.assertIn('business-preparation-v1', payload['capabilities'])
+        self.assertIn('review-integrity-v1', payload['capabilities'])
         self.assertRegex(payload['pythonVersion'], r'^3\.[0-9]+\.[0-9]+$')
         self.assertTrue(payload["loopbackOnly"])
         self.assertTrue(payload["remoteAiSessionEnabled"])

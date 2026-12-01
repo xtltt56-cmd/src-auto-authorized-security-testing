@@ -1,5 +1,26 @@
 import { test, expect } from '@playwright/test'
 
+test('overview actions work by keyboard at enlarged display scales', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://127.0.0.1:4173' })
+  for (const zoom of [1.25, 1.5]) {
+    await page.goto('/')
+    await page.evaluate(scale => { document.documentElement.style.zoom = String(scale) }, zoom)
+    const report = page.getByRole('button', { name: '查看候选与报告', exact: true })
+    await expect(report).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+    const copy = page.getByRole('button', { name: '复制脱敏诊断' })
+    await copy.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('诊断摘要已复制。')).toBeVisible()
+    const diagnostic = await page.evaluate(() => navigator.clipboard.readText())
+    expect(diagnostic).toContain('本地服务 已连接')
+    expect(diagnostic).not.toMatch(/https?:\/\/|\\|authorization/i)
+    await report.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('heading', { name: '候选漏洞与报告' })).toBeVisible()
+  }
+})
+
 test('registers a local defensive asset and opens its aggregate report', async ({ page }) => {
   await page.goto('/?page=defense')
   await page.getByLabel('资产 ID').fill('desktop-fixture')
@@ -7,10 +28,16 @@ test('registers a local defensive asset and opens its aggregate report', async (
   await page.getByLabel('授权说明').fill('合成记录')
   await page.getByRole('checkbox', { name: '我已核对资产所有权' }).check()
   await page.getByRole('button', { name: '保存资产登记' }).click()
-  await expect(page.getByText('资产已登记。', { exact: true })).toBeVisible()
+  await expect(page.getByText('资产登记已保存。', { exact: true })).toBeVisible()
+  await page.reload()
+  await page.getByLabel('已有资产').selectOption('desktop-fixture')
+  await expect(page.getByLabel('授权说明')).toHaveValue('合成记录')
+  await page.getByLabel('授权说明').fill('已重新核对的合成记录')
+  await page.getByRole('button', { name: '保存资产登记' }).click()
+  await expect(page.getByText('资产登记已保存。', { exact: true })).toBeVisible()
   await page.getByLabel('日志文件名').fill('offline-check.jsonl')
   await page.getByRole('button', { name: '生成离线防护报告' }).click()
-  await expect(page.getByText('已处理 1 条记录。')).toBeVisible()
+  await expect(page.getByText('已处理 1 条记录，跳过 0 条，超限未纳入 0 条。')).toBeVisible()
   await page.getByRole('button', { name: '查看离线防护报告' }).click()
   const report = page.getByLabel(/^报告内容：defense-/)
   await expect(report).toContainText('"4xx": 1')

@@ -44,8 +44,8 @@ class ReportEnhancementTests(unittest.TestCase):
                 store.update_finding_triage(
                     fp,
                     {"reproduction": "访问 /search 观察 q 参数反射", "remediation": "对输出做 HTML 编码"},
-                    status="triaged",
                 )
+                store.transition_finding_status(fp, "triaged", operator="reviewer")
                 rows = store.list_findings(run_id)
                 report = ButianReportGenerator(root, store).generate(run_id, "scope-hash", rows)
                 text = report.read_text(encoding="utf-8")

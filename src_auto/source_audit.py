@@ -276,11 +276,23 @@ class SourceExecutionGuard:
         self.model_hash = ''
         self.pulse, self.pulsed = None, time.monotonic()
 
+    def current_model_hash(self):
+        from .provider_credentials import load_provider_settings
+
+        source = (self.root / 'config/models.yaml').read_bytes()
+        settings = load_provider_settings(self.root, 'deepseek')
+        model = settings['model'].encode('utf-8') if settings is not None else b''
+        return hashlib.sha256(source + b'\x00' + model).hexdigest()
+
     def __call__(self, force=False):
         if self.cancel.is_set() or StopController(self.root / 'STOP').requested(): return 'cancelled'
         if self.scanner_hash and scanner_config_hash(self.root, True) != self.scanner_hash: return 'source_configuration_changed'
-        if self.model_hash and hashlib.sha256((self.root / 'config/models.yaml').read_bytes()).hexdigest() != self.model_hash:
-            return 'source_configuration_changed'
+        if self.model_hash:
+            try:
+                if self.current_model_hash() != self.model_hash:
+                    return 'source_configuration_changed'
+            except (OSError, ValueError):
+                return 'source_configuration_changed'
         if time.monotonic() - self.started > 300: return 'task_timeout'
         if force or self.measured is None or time.monotonic() - self.measured >= 5:
             self.disk = self.disk_guard.check()
@@ -347,7 +359,7 @@ class SourceAuditCoordinator:
             scanner.prepare()
             budget, provider = None, None
             if cloud:
-                gate.model_hash = hashlib.sha256((self.root / 'config/models.yaml').read_bytes()).hexdigest()
+                gate.model_hash = gate.current_model_hash()
                 budget = DeepSeekAgentBudget.configured(self.root)
                 provider = service.model_factory(self.root, 'deepseek', remote_session_enabled, True).provider
                 provider.max_output_tokens = 512

@@ -64,27 +64,58 @@ export function App({ repository = defaultRepository }: AppProps) {
       setInitialLoading(false)
     }
   }, [repository])
+  const activeWork = snapshot.tasks.some(task => task.state === 'queued' || task.state === 'running' || task.state === 'paused')
   useEffect(() => {
     let active = true
     let refreshing = false
+    let timer: number | undefined
     const tick = async () => {
-      if (!active || refreshing) return
+      if (!active || refreshing || document.hidden) return
       refreshing = true
       try { await refresh() } finally { refreshing = false }
     }
-    void tick()
-    const timer = window.setInterval(() => { void tick() }, 2000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [refresh])
+    const syncVisibility = () => {
+      window.clearInterval(timer)
+      if (document.hidden) return
+      void tick()
+      timer = window.setInterval(() => { void tick() }, activeWork ? 2000 : 10000)
+    }
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', syncVisibility)
+    }
+  }, [refresh, activeWork])
   useEffect(() => {
-    let active = true
-    const update = () => void repository.getArtifactSummary()
-      .then(summary => { if (active) setArtifactSummary(summary) })
-      .catch(() => { if (active) setArtifactSummary({ candidateCount: null, reportCount: null }) })
     if (activeKey !== 'overview') return
-    update()
-    const timer = window.setInterval(update, 15000)
-    return () => { active = false; window.clearInterval(timer) }
+    let active = true
+    let refreshing = false
+    let timer: number | undefined
+    const update = async () => {
+      if (!active || refreshing || document.hidden) return
+      refreshing = true
+      try {
+        const summary = await repository.getArtifactSummary()
+        if (active) setArtifactSummary(summary)
+      } catch {
+        if (active) setArtifactSummary({ candidateCount: null, reportCount: null })
+      } finally { refreshing = false }
+    }
+    const syncVisibility = () => {
+      window.clearInterval(timer)
+      if (document.hidden) return
+      void update()
+      timer = window.setInterval(() => { void update() }, 15000)
+    }
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', syncVisibility)
+    }
   }, [repository, activeKey])
 
   const selectedTask = useMemo(() => snapshot.tasks.find((task) => task.id === selectedTaskId) ?? null, [selectedTaskId, snapshot.tasks])

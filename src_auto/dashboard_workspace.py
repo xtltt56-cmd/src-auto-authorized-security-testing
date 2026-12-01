@@ -5,6 +5,8 @@ import os
 import re
 import sqlite3
 import stat
+import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +22,8 @@ _REPORT_SUFFIXES = frozenset(('.md', '.txt', '.json', '.html', '.log', '.xml'))
 _REPORT_PREVIEW_CHARS = 65536
 _REPORT_EXPORT_BYTES = 4 * 1024 * 1024
 _REPORT_PAGE_SIZE = 30
+_FINDING_PAGE_SIZE = 50
+_REPORT_INVENTORY_TTL = 5
 _QUEUE_STATES = frozenset(('candidate', 'triaged', 'confirmed', 'submission_ready', 'submitted', 'rejected'))
 
 
@@ -34,6 +38,18 @@ class DashboardWorkspace:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.targets = self.root / 'config' / 'targets'
+        self._inventory_lock = threading.Lock()
+        self._inventory = None
+        self._inventory_expires = 0
+
+    def _report_inventory(self, refresh=False):
+        with self._inventory_lock:
+            if refresh or self._inventory is None or time.monotonic() >= self._inventory_expires:
+                _, files, warnings = self._report_files()
+                self._inventory = (files, warnings)
+                self._inventory_expires = time.monotonic() + _REPORT_INVENTORY_TTL
+            files, warnings = self._inventory
+            return files, list(warnings)
 
     def _inside(self, path, root=None):
         resolved = Path(path).resolve()
@@ -173,10 +189,10 @@ class DashboardWorkspace:
         files.sort(key=lambda item: (-item[0], item[1].relative_to(self.root).as_posix()))
         return report_root, files, warnings
 
-    def report_index(self, page):
+    def report_index(self, page, refresh=False):
         if type(page) is not int or not 1 <= page <= 100000:
             raise ValueError('report_page_invalid')
-        _, files, warnings = self._report_files()
+        files, warnings = self._report_inventory(refresh)
         start = (page - 1) * _REPORT_PAGE_SIZE
         items = []
         for modified, path in files[start:start + _REPORT_PAGE_SIZE]:
@@ -193,7 +209,7 @@ class DashboardWorkspace:
 
     def artifact_summary(self):
         try:
-            _, files, warnings = self._report_files()
+            files, warnings = self._report_inventory()
             report_count = None if warnings else len(files)
         except (OSError, ValueError):
             report_count = None
@@ -236,7 +252,9 @@ class DashboardWorkspace:
 
     def transition_finding(self, value):
         fields = {'fingerprint', 'expectedStatus', 'status', 'operator', 'reason'}
-        if not isinstance(value, dict) or set(value) != fields or any(not isinstance(value[key], str) for key in fields):
+        if (not isinstance(value, dict) or set(value) != fields | {'expectedRevision'}
+                or any(not isinstance(value[key], str) for key in fields)
+                or type(value['expectedRevision']) is not int or value['expectedRevision'] < 0):
             raise ValueError('finding_transition_invalid')
         fingerprint = value['fingerprint']
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', fingerprint):
@@ -250,13 +268,17 @@ class DashboardWorkspace:
             raise ValueError('finding_not_found')
         store = Store(database)
         try:
-            status = store.transition_finding_status(fingerprint, value['status'], operator, reason, value['expectedStatus'])
+            status = store.transition_finding_status(fingerprint, value['status'], operator, reason,
+                                                     value['expectedStatus'], value['expectedRevision'])
         finally:
             store.close()
         return {'status': status, 'networkContact': False}
 
-    def artifacts(self, include_reports=True, queue_status=None):
+    def artifacts(self, include_reports=True, queue_status=None, before_id=None):
+        if before_id is not None and (type(before_id) is not int or not 0 <= before_id <= 2**53 - 1):
+            raise ValueError('candidate_cursor_invalid')
         reports, findings, warnings = [], [], []
+        next_cursor = None
         try:
             report_root, files, report_warnings = self._report_files() if include_reports else (None, [], [])
             warnings.extend(report_warnings)
@@ -279,10 +301,28 @@ class DashboardWorkspace:
                 selected = ['id', 'title', 'url', 'severity', 'evidence', 'run_id', 'status', 'fingerprint']
                 if 'triage_json' in columns:
                     selected.append('triage_json')
+                if 'review_revision' in columns:
+                    selected.extend((
+                        'review_revision',
+                        '(SELECT event_json FROM finding_review_events AS e WHERE e.fingerprint=findings.fingerprint '
+                        'AND e.revision=findings.review_revision) AS review_event',
+                    ))
                 selected += [name for name in optional if name in columns]
-                where = ' WHERE status=?' if queue_status else ''
-                query = 'SELECT ' + ','.join(selected) + ' FROM findings' + where + ' ORDER BY id DESC LIMIT 100'
-                for row in connection.execute(query, (queue_status,) if queue_status else ()):
+                conditions, values = [], []
+                if queue_status:
+                    conditions.append('status=?')
+                    values.append(queue_status)
+                if before_id:
+                    conditions.append('id<?')
+                    values.append(before_id)
+                where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
+                limit = _FINDING_PAGE_SIZE + 1 if before_id is not None else 100
+                query = 'SELECT ' + ','.join(selected) + ' FROM findings' + where + ' ORDER BY id DESC LIMIT ?'
+                rows = connection.execute(query, (*values, limit)).fetchall()
+                if before_id is not None and len(rows) > _FINDING_PAGE_SIZE:
+                    rows = rows[:_FINDING_PAGE_SIZE]
+                    next_cursor = rows[-1]['id']
+                for row in rows:
                     severity = row['severity'] if row['severity'] in ('high', 'medium', 'low', 'info') else 'info'
                     current_status = str(row['status'] or 'candidate')
                     if current_status not in _QUEUE_STATES:
@@ -306,10 +346,16 @@ class DashboardWorkspace:
                     cvss = row['cvss'] if 'cvss' in columns else None
                     confidence = row['confidence'] if 'confidence' in columns else None
                     last_review = None
-                    if 'triage_json' in columns:
+                    review_revision = row['review_revision'] if 'review_revision' in columns else 0
+                    if 'review_revision' in columns or 'triage_json' in columns:
                         try:
-                            triage = json.loads(row['triage_json'] or '{}')
-                            event = triage.get('queue') if isinstance(triage, dict) else None
+                            if 'review_revision' in columns:
+                                event = json.loads(row['review_event'] or 'null')
+                            else:
+                                triage = json.loads(row['triage_json'] or '{}')
+                                history = Store.legacy_review_events(triage) if isinstance(triage, dict) else []
+                                review_revision = len(history)
+                                event = history[-1] if history else None
                             if isinstance(event, dict):
                                 last_review = {key: safe_text(event.get(key), 300) for key in ('operator', 'note', 'at', 'from', 'to')}
                         except (ValueError, TypeError):
@@ -319,6 +365,7 @@ class DashboardWorkspace:
                                          summary='从本地结果数据库读取，不代表本次靶场启动发现的漏洞',
                                          evidence=safe_text(row['evidence'], 2000), prerequisites=[], impact='需人工复核',
                                          queueStatus=current_status,
+                                         reviewRevision=review_revision,
                                          queueActions=sorted(Store._FINDING_QUEUE.get(current_status, ())),
                                          lastReview=last_review,
                                          vulnType=safe_text(row['vuln_type'], 80) if 'vuln_type' in columns else '',
@@ -331,4 +378,7 @@ class DashboardWorkspace:
             except sqlite3.Error: warnings.append('结果数据库暂时不可读，请稍后刷新')
             finally:
                 if connection is not None: connection.close()
-        return dict(reports=reports, findings=findings, warnings=warnings)
+        result = dict(reports=reports, findings=findings, warnings=warnings)
+        if before_id is not None:
+            result['nextCursor'] = next_cursor
+        return result

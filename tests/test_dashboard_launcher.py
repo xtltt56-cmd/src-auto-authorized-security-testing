@@ -49,12 +49,13 @@ class DashboardLauncherTests(unittest.TestCase):
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=2;capabilities=@()})),
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=2;capabilities=@('business-preparation-v1')})),
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=3;capabilities=@('business-preparation-v1','business-execution-v1','report-archive-v1','defense-workspace-v1')})),
+          (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=3;capabilities=@('business-preparation-v1','business-execution-v1','report-archive-v1','defense-workspace-v1','review-integrity-v1')})),
           (Test-DashboardApiCompatible ([pscustomobject]@{serviceApiVersion=2;capabilities='business-preparation-v1'}))
         ); ConvertTo-Json -InputObject $results -Compress
         """ % str(path).replace("'", "''")
         result = subprocess.run(['powershell.exe', '-NoProfile', '-Command', command], capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-        self.assertEqual(json.loads(result.stdout.decode('utf-8-sig')), [False, False, False, False, True, False])
+        self.assertEqual(json.loads(result.stdout.decode('utf-8-sig')), [False, False, False, False, False, True, False])
 
     def test_dashboard_launcher_is_present_and_loopback_only(self):
         path = PROJECT_ROOT / "tools" / "start_dashboard.ps1"

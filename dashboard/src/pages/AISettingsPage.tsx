@@ -7,6 +7,7 @@ const connectionMessages: Record<string, string> = {
   reachable_model_available: '连接成功：密钥有效，当前模型可以调用。',
   remote_ai_disabled_for_session: '本次启动已禁用远程 AI。请关闭 Dashboard，重新启动并在启动提示中明确允许后再测试。',
   provider_key_missing: '尚未保存密钥，请先粘贴并保存。',
+  provider_key_unavailable: '无法读取与当前模型匹配的密钥。请刷新设置，并在需要时重新保存密钥。',
   empty_or_truncated_response: '服务已响应，但未返回完整文本；请检查模型权限或额度。',
   http_401: '认证失败：密钥无效或已失效。',
   http_402: '账户余额或额度不足。',

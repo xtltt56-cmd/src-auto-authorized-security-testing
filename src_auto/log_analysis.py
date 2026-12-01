@@ -72,20 +72,32 @@ def parse_defensive_log(path: Path, max_events: int = 10000, project_root: Optio
         return parse_defensive_lines(handle, max_events)
 
 
-def parse_defensive_lines(lines: Iterable[str], max_events: int = 10000) -> List[DefensiveEvent]:
+def parse_defensive_lines(lines: Iterable[Optional[str]], max_events: int = 10000, counts=None) -> List[DefensiveEvent]:
     if not 1 <= max_events <= 50000:
         raise LogAnalysisError("max_events_out_of_range")
     events: List[DefensiveEvent] = []
+    if counts is not None:
+        counts.update(read=0, skipped=0, omitted=0)
     for line in lines:
-        if len(events) >= int(max_events):
+        if counts is None and len(events) >= max_events:
             break
-        if not line.strip():
+        if counts is not None:
+            counts['read'] += 1
+        if line is not None and not line.strip():
+            if counts is not None:
+                counts['skipped'] += 1
             continue
         try:
-            raw = json.loads(line)
-        except ValueError:
-            continue
+            raw = json.loads(line) if line is not None else None
+            path = _event_path(raw) if isinstance(raw, Mapping) else ''
+        except (ValueError, RecursionError):
+            raw = None
         if not isinstance(raw, Mapping):
+            if counts is not None:
+                counts['skipped'] += 1
+            continue
+        if len(events) >= max_events:
+            counts['omitted'] += 1
             continue
         source = str(raw.get("source", raw.get("service", raw.get("log_type", "generic")))).strip().lower()
         if source not in {"nginx", "wazuh", "zeek", "suricata"}:
@@ -101,7 +113,7 @@ def parse_defensive_lines(lines: Iterable[str], max_events: int = 10000) -> List
                 source=source,
                 category=category,
                 status_class=status_class,
-                path=_event_path(raw),
+                path=path,
                 client_fingerprint=fingerprint,
             )
         )
